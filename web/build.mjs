@@ -1,5 +1,18 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
+
+// Compress embedded GLB payloads with standard gzip (level 9), decompressed natively
+// in modern browsers via DecompressionStream('gzip') with zero external WASM/JS decoder.
+const gzipGlbPlugin = {
+  name: 'gzip-glb',
+  setup(b) {
+    b.onLoad({ filter: /\.glb$/ }, async (args) => {
+      const raw = await readFile(args.path);
+      return { contents: gzipSync(raw, { level: 9 }), loader: 'binary' };
+    });
+  },
+};
 
 const [html, css, license, bundle] = await Promise.all([
   readFile('index.html', 'utf8'),
@@ -12,12 +25,12 @@ const [html, css, license, bundle] = await Promise.all([
     write: false,
     format: 'iife',
     target: ['chrome112', 'firefox115', 'safari16.4'],
+    plugins: [gzipGlbPlugin],
     loader: {
       '.glsl': 'text',
       '.png': 'dataurl',
       '.webp': 'dataurl',
       '.jpg': 'dataurl',
-      '.glb': 'binary',
     },
   }),
 ]);

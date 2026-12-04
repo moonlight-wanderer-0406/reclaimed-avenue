@@ -252,7 +252,8 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
   const fernB = organicGltf.scene.getObjectByName('Prop_Fern_B');
   const vines = organicGltf.scene.getObjectByName('Vines_Placed');
 
-  // Upgrade foliage materials cleanly (alphaTest cutout, wind sway + backlit translucency + synced shadow depth!)
+  // Upgrade shared foliage material ONCE per material (prevents duplicate shader programs!)
+  const upgradedDepth = new WeakMap();
   const upgradeTreeMesh = (obj) => {
     if (!obj) return;
     obj.traverse((child) => {
@@ -261,14 +262,16 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
       child.receiveShadow = true;
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) {
-        if (m && m.name === 'M_Leaf_Canopy') {
-          child.customDepthMaterial = upgradeFoliageMaterial(m, sharedUniforms, {
+        if (!m || m.name !== 'M_Leaf_Canopy') continue;
+        if (!upgradedDepth.has(m)) {
+          upgradedDepth.set(m, upgradeFoliageMaterial(m, sharedUniforms, {
             swayAmp: 0.14,
             swayFreq: 1.35,
             isVine: false,
             transStrength: 0.48,
-          });
+          }));
         }
+        child.customDepthMaterial = upgradedDepth.get(m);
       }
     });
   };
@@ -297,49 +300,83 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     scene.add(vines);
   }
 
-  // 2. Strategic Botanical Tree Placement (Three.js X, Z coordinates; clear sightline over puddle & snapped bridge!)
-  // Format: [prototype, x, z, scale, rotY, yOverride]
-  const treeSpecs = [
-    // Left midground hero sidewalk tree framing West Office & dappling the street!
-    [treeA, -8.3, 4.6, 0.92, 0.8, null],
-    // Right collapsed building courtyard wild tree bursting through broken corner!
-    [treeB, 11.4, 9.2, 0.96, 2.1, null],
-    // Left foreground curb sapling framing far left edge without blocking road
-    [treeC, -8.8, 17.5, 0.78, 1.4, null],
-    // Right foreground sidewalk sapling
-    [treeC, 9.2, 18.2, 0.72, 4.1, null],
-    // Mid-far wild woodland reclaiming the avenue behind the snapped overpass!
-    [treeA, -8.4, -19.8, 1.08, 1.9, null],
-    [treeB, 7.6, -21.2, 1.05, 0.4, null],
-    [treeA, -12.6, -15.5, 0.95, 3.6, null],
-    [treeB, 13.2, -16.8, 1.02, 5.1, null],
-    [treeA, -0.6, -32.0, 1.18, 2.7, null],
-    [treeB, -9.8, -34.2, 1.15, 0.9, null],
-    [treeA, 7.8, -36.5, 1.12, 4.4, null],
-    [treeC, 4.6, -24.5, 0.84, 1.1, null],
-    [treeC, -7.2, -27.5, 0.88, 3.2, null],
-    [treeB, -7.2, -45.5, 1.25, 1.7, null],
-    [treeA, 6.2, -46.8, 1.22, 5.4, null],
-    // Extra wild forest trees closing the far-left & far-right flanks behind overpass piers
-    [treeA, -17.8, -21.5, 1.15, 1.2, null],
-    [treeB, -21.2, -16.8, 1.05, 3.8, null],
-    [treeA, -15.5, -27.2, 1.22, 0.6, null],
-    [treeB, 17.5, -22.8, 1.12, 2.5, null],
-    // Wild rooftop & broken-slab saplings (signature TLOU silhouette!)
-    [treeC, -13.2, 3.5, 0.62, 0.5, 19.3],   // West Office rooftop
-    [treeC, 15.8, 2.5, 0.58, 2.8, 15.4],    // East Collapse broken roof
-    [treeC, -11.5, -14.2, 0.54, 1.9, 7.45], // Growing right out of cracked overpass deck!
-    [treeC, 12.2, -13.8, 0.56, 4.2, 7.45],  // Growing on right overpass deck!
+  // 2. Spatial-Bucketed GPU-Instanced Botanical Trees (preserves tight frustum culling & shadow budget!)
+  // Splits each species into Near/Mid (castShadow=true, visible in mirror) vs Far Backdrop (z < -26, no shadow/mirror waste)
+  const treeGroups = [
+    [treeA, [
+      [-8.3, 4.6, 0.92, 0.8, null],
+      [-8.4, -19.8, 1.08, 1.9, null],
+      [-12.6, -15.5, 0.95, 3.6, null],
+      [-0.6, -32.0, 1.18, 2.7, null],
+      [7.8, -36.5, 1.12, 4.4, null],
+      [6.2, -46.8, 1.22, 5.4, null],
+      [-17.8, -21.5, 1.15, 1.2, null],
+      [-15.5, -27.2, 1.22, 0.6, null],
+    ]],
+    [treeB, [
+      [11.4, 9.2, 0.96, 2.1, null],
+      [7.6, -21.2, 1.05, 0.4, null],
+      [13.2, -16.8, 1.02, 5.1, null],
+      [-9.8, -34.2, 1.15, 0.9, null],
+      [-7.2, -45.5, 1.25, 1.7, null],
+      [-21.2, -16.8, 1.05, 3.8, null],
+      [17.5, -22.8, 1.12, 2.5, null],
+    ]],
+    [treeC, [
+      [-8.8, 17.5, 0.78, 1.4, null],
+      [9.2, 18.2, 0.72, 4.1, null],
+      [4.6, -24.5, 0.84, 1.1, null],
+      [-7.2, -27.5, 0.88, 3.2, null],
+      [-13.2, 3.5, 0.62, 0.5, 19.3],   // West Office rooftop
+      [15.8, 2.5, 0.58, 2.8, 15.4],    // East Collapse broken roof
+      [-11.5, -14.2, 0.54, 1.9, 7.45], // Left overpass deck
+      [12.2, -13.8, 0.56, 4.2, 7.45],  // Right overpass deck
+    ]],
   ];
 
-  for (const [proto, x, z, sc, ry, yOv] of treeSpecs) {
-    if (!proto) continue;
-    const inst = proto.clone();
-    const y = yOv !== null ? yOv : groundHeightThree(x, z) - 0.08;
-    inst.position.set(x, y, z);
-    inst.rotation.set(0, ry, 0);
-    inst.scale.setScalar(sc);
-    scene.add(inst);
+  const treeDummy = new Object3D();
+  const childLocalMat = new Matrix4();
+  const finalMat = new Matrix4();
+  const farMirrorSkip = [];
+
+  for (const [proto, placements] of treeGroups) {
+    if (!proto || !placements.length) continue;
+    proto.updateMatrixWorld(true);
+    const invRoot = proto.matrixWorld.clone().invert();
+    const parts = [];
+    proto.traverse((c) => {
+      if (c.isMesh) parts.push(c);
+    });
+
+    const foreList = placements.filter(([, z]) => z > 6);
+    const midList = placements.filter(([, z]) => z >= -26 && z <= 6);
+    const farList = placements.filter(([, z]) => z < -26);
+
+    for (const [bucket, isFar] of [[foreList, false], [midList, false], [farList, true]]) {
+      if (!bucket.length) continue;
+      for (const part of parts) {
+        childLocalMat.multiplyMatrices(invRoot, part.matrixWorld);
+        const im = new InstancedMesh(part.geometry, part.material, bucket.length);
+        im.castShadow = !isFar;
+        im.receiveShadow = true;
+        if (!isFar && part.customDepthMaterial) im.customDepthMaterial = part.customDepthMaterial;
+
+        for (let i = 0; i < bucket.length; i++) {
+          const [x, z, sc, ry, yOv] = bucket[i];
+          const y = yOv !== null ? yOv : groundHeightThree(x, z) - 0.08;
+          treeDummy.position.set(x, y, z);
+          treeDummy.rotation.set(0, ry, 0);
+          treeDummy.scale.setScalar(sc);
+          treeDummy.updateMatrix();
+          finalMat.multiplyMatrices(treeDummy.matrix, childLocalMat);
+          im.setMatrixAt(i, finalMat);
+        }
+        im.instanceMatrix.needsUpdate = true;
+        im.computeBoundingSphere();
+        scene.add(im);
+        if (isFar) farMirrorSkip.push(im);
+      }
+    }
   }
 
   // 3. Instanced Woodland Ferns in damp shaded bases, curbs & tree roots (~150 rosettes)
@@ -402,15 +439,11 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
   addInstancedFerns(fernA, 85, 1);
   addInstancedFerns(fernB, 75, 2);
 
-  // 4. Instanced Wild Grass & Dry Weeds (~7,800 tufts rooted in cracks, curbs, rubble & grove!)
+  // 4. Spatial-Bucketed Instanced Wild Grass (~7,800 tufts split into Foreground/Mid vs Far Grove for crisp culling!)
   const grassCount = 7800;
   const grassGeo = createGrassTuftGeometry();
   const grassMat = createGrassMaterial(sharedUniforms);
-  const grassIM = new InstancedMesh(grassGeo, grassMat, grassCount);
-  grassIM.castShadow = false; // Grass receives crisp building/tree shadows for huge FPS win!
-  grassIM.receiveShadow = true;
 
-  // Low-saturation realistic natural grass palette (zero neon green!)
   const grassPalette = [
     new Color('#4f5e35'), // muted olive
     new Color('#3c4c29'), // deep shaded moss green
@@ -422,6 +455,10 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
 
   const dummy = new Object3D();
   const col = new Color();
+  const grassNearMats = [];
+  const grassNearCols = [];
+  const grassFarMats = [];
+  const grassFarCols = [];
   let gPlaced = 0;
   let gTries = 0;
 
@@ -431,27 +468,22 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     let x, z, scaleBias;
 
     if (rZone < 0.24) {
-      // Foreground framing grass & curb weeds right in front of street camera (Z = +12..+24)
       const side = rng() < 0.5 ? -1 : 1;
       x = side * (2.6 + rng() * 6.8);
       z = 11.5 + rng() * 13.0;
       scaleBias = 0.95;
     } else if (rZone < 0.54) {
-      // Curbs, sidewalk seams & building plinth edges along entire avenue
       const side = rng() < 0.5 ? -1 : 1;
       x = side * (4.6 + rng() * 5.2);
       z = -24 + rng() * 48;
       scaleBias = 1.05;
     } else if (rZone < 0.72) {
-      // Sparse organic crack-tufts poking right out of fractured road asphalt (avoiding puddle!)
       x = (rng() - 0.5) * 11.2;
       z = -16 + rng() * 38;
-      // Cluster along natural crack bands using trig mask so tufts look crack-rooted, not uniform carpet
       const crackBand = Math.sin(x * 1.45 + Math.sin(z * 0.65) * 1.6) * Math.cos(z * 0.92 - x * 0.4);
       if (Math.abs(crackBand) > 0.26) continue;
       scaleBias = 0.72;
     } else {
-      // Dense reclaimed wild meadow & grove beyond the snapped overpass (Z = -18..-46)
       x = (rng() - 0.5) * 24;
       z = -46 + rng() * 29;
       scaleBias = 1.25;
@@ -459,7 +491,6 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
 
     if (isInsideBuilding(x, z, 0.25)) continue;
     const y = groundHeightThree(x, z);
-    // Keep grass strictly out of the reflective puddle mirror center, framing its wet banks naturally!
     if (y < WATER_LEVEL + 0.048) continue;
 
     dummy.position.set(x, y - 0.02, z);
@@ -468,18 +499,37 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     const sY = (0.65 + rng() * 1.15) * scaleBias;
     dummy.scale.set(sXZ, sY, sXZ);
     dummy.updateMatrix();
-    grassIM.setMatrixAt(gPlaced, dummy.matrix);
 
-    // Damp curbs lean deeper moss; open sunlit road cracks lean drier straw/olive
     const baseCol = grassPalette[Math.floor(rng() * grassPalette.length)];
     col.copy(baseCol).offsetHSL((rng() - 0.5) * 0.03, (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.06);
-    grassIM.setColorAt(gPlaced, col);
+
+    if (z >= -12) {
+      grassNearMats.push(dummy.matrix.clone());
+      grassNearCols.push(col.clone());
+    } else {
+      grassFarMats.push(dummy.matrix.clone());
+      grassFarCols.push(col.clone());
+    }
     gPlaced++;
   }
-  grassIM.count = gPlaced;
-  grassIM.instanceMatrix.needsUpdate = true;
-  if (grassIM.instanceColor) grassIM.instanceColor.needsUpdate = true;
-  scene.add(grassIM);
+
+  const buildGrassIM = (mats, cols) => {
+    const im = new InstancedMesh(grassGeo, grassMat, mats.length);
+    im.castShadow = false;
+    im.receiveShadow = true;
+    for (let i = 0; i < mats.length; i++) {
+      im.setMatrixAt(i, mats[i]);
+      im.setColorAt(i, cols[i]);
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.computeBoundingSphere();
+    scene.add(im);
+    return im;
+  };
+  const grassNearIM = buildGrassIM(grassNearMats, grassNearCols);
+  const grassFarIM = buildGrassIM(grassFarMats, grassFarCols);
+  farMirrorSkip.push(grassFarIM);
 
   // 5. Instanced Concrete Gravel Pebbles & Cracked Debris (~1,500 stones)
   const pebbleCount = 1500;
@@ -541,5 +591,5 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
   // 7. Sunlit Floating Dust Motes & Plant Fluff
   scene.add(createDustMotes(sharedUniforms));
 
-  return { grassCount: gPlaced, pebbleCount: pPlaced, leafCount: lPlaced, mirrorSkip: [pebbleIM, leafIM] };
+  return { grassCount: gPlaced, pebbleCount: pPlaced, leafCount: lPlaced, mirrorSkip: [pebbleIM, leafIM, ...farMirrorSkip] };
 }

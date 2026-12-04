@@ -1,90 +1,168 @@
-import { Group, Object3D } from 'three';
+import { Group, InstancedBufferAttribute, InstancedMesh, Object3D } from 'three';
 import { groundHeightThree, mulberry32 } from './terrain.js';
 
+function firstMesh(obj) {
+  let found = null;
+  if (!obj) return null;
+  obj.traverse((c) => { if (c.isMesh && !found) found = c; });
+  return found;
+}
+
 /**
- * Animate realistic Blender-sculpted soaring birds, perched birds, and a peaceful wild deer
- * foraging in the sunlit dappled grove clearing behind the snapped overpass.
+ * 100% GPU-driven static InstancedMesh wildlife (zero per-frame instanceMatrix uploads / D3D11 stalls!):
+ * - 11 soaring birds in 1 draw call + 1 shared shader (elliptical thermals, banking & wingbeats on GPU)
+ * - 3 perched birds in 1 draw call + 1 shared shader (subtle glances & breathing on GPU)
+ * - 1 articulated wild stag deer grazing & scanning in the sunlit mid-far grove
  */
 export function buildWildlife(organicGltf, scene, sharedUniforms) {
-  const birdFlyProto = organicGltf.scene.getObjectByName('Wildlife_Bird_Fly');
-  const birdPerchProto = organicGltf.scene.getObjectByName('Wildlife_Bird_Perch');
+  const birdFlyMesh = firstMesh(organicGltf.scene.getObjectByName('Wildlife_Bird_Fly'));
+  const birdPerchMesh = firstMesh(organicGltf.scene.getObjectByName('Wildlife_Bird_Perch'));
   const deerBody = organicGltf.scene.getObjectByName('Wildlife_Deer_Body');
   const deerNeck = organicGltf.scene.getObjectByName('Wildlife_Deer_NeckHead');
 
-  // 1. Soaring Bird Flock circling lazily on thermals high above the broken towers & snapped overpass
-  const flyers = [];
-  if (birdFlyProto) {
-    const rng = mulberry32(55101);
-    const flockCount = 11;
-    for (let i = 0; i < flockCount; i++) {
-      const bird = birdFlyProto.clone();
-      const phase = rng() * Math.PI * 2;
-      const flapFreq = 3.8 + rng() * 1.4;
+  const dummy = new Object3D();
 
-      // Inject smooth aerodynamic wing-hinge flap shader (alternating beats & lazy glides!)
-      bird.traverse((c) => {
-        if (!c.isMesh) return;
-        c.castShadow = false;
-        const m = c.material.clone();
-        m.onBeforeCompile = (shader) => {
-          shader.uniforms.uTime = sharedUniforms.uTime;
-          shader.vertexShader = shader.vertexShader
-            .replace('#include <common>', `#include <common>\nuniform float uTime;`)
-            .replace(
-              '#include <begin_vertex>',
-              `#include <begin_vertex>
+  // 1. Static GPU-driven Soaring Bird Flock (11 birds -> 1 InstancedMesh, 0 CPU uploads/frame!)
+  const flockCount = 11;
+  if (birdFlyMesh) {
+    const rng = mulberry32(55101);
+    const geo = birdFlyMesh.geometry.clone();
+    const orbitA = new Float32Array(flockCount * 4); // cx, cz, rx, rz
+    const orbitB = new Float32Array(flockCount * 4); // alt, speed, phase, scale
+    const flapAttr = new Float32Array(flockCount * 2); // flapFreq, bankSign
+
+    for (let i = 0; i < flockCount; i++) {
+      const speed = (0.14 + rng() * 0.10) * (rng() < 0.5 ? 1 : -1);
+      orbitA[i * 4 + 0] = -2 + (rng() - 0.5) * 14;
+      orbitA[i * 4 + 1] = -18 + (rng() - 0.5) * 26;
+      orbitA[i * 4 + 2] = 9 + rng() * 10;
+      orbitA[i * 4 + 3] = 11 + rng() * 12;
+
+      orbitB[i * 4 + 0] = 12.5 + rng() * 13.5;
+      orbitB[i * 4 + 1] = speed;
+      orbitB[i * 4 + 2] = rng() * Math.PI * 2;
+      orbitB[i * 4 + 3] = 0.85 + rng() * 0.42;
+
+      flapAttr[i * 2 + 0] = 3.8 + rng() * 1.4;
+      flapAttr[i * 2 + 1] = speed > 0 ? 0.28 : -0.28;
+    }
+
+    geo.setAttribute('aOrbitA', new InstancedBufferAttribute(orbitA, 4));
+    geo.setAttribute('aOrbitB', new InstancedBufferAttribute(orbitB, 4));
+    geo.setAttribute('aFlap', new InstancedBufferAttribute(flapAttr, 2));
+
+    const mat = birdFlyMesh.material.clone();
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = sharedUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute vec4 aOrbitA;
+attribute vec4 aOrbitB;
+attribute vec2 aFlap;
+uniform float uTime;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
 float span = abs(position.x);
 float wingMask = smoothstep(0.045, 0.42, span);
-// Periodic glide-flap cycle: flap for ~40% of cycle, glide smoothly for ~60%
-float glideEnv = smoothstep(-0.15, 0.55, sin(uTime * 0.42 + ${phase.toFixed(2)}));
-float beat = sin(uTime * ${flapFreq.toFixed(2)} - span * 3.2 + ${phase.toFixed(2)});
-float dihedral = 0.035 * wingMask;
-transformed.y += (beat * 0.16 * glideEnv + dihedral) * wingMask;`
-            );
-        };
-        m.customProgramCacheKey = () => `bird_flap_${i}`;
-        c.material = m;
-      });
+float bPhase = aOrbitB.z;
+float glideEnv = smoothstep(-0.15, 0.55, sin(uTime * 0.42 + bPhase));
+float beat = sin(uTime * aFlap.x - span * 3.2 + bPhase);
+transformed.y += (beat * 0.16 * glideEnv + 0.035 * wingMask) * wingMask;
+transformed *= aOrbitB.w;
 
-      const scale = 0.85 + rng() * 0.42;
-      bird.scale.setScalar(scale);
-      scene.add(bird);
-      flyers.push({
-        mesh: bird,
-        cx: -2 + (rng() - 0.5) * 14,
-        cz: -18 + (rng() - 0.5) * 26,
-        rx: 9 + rng() * 10,
-        rz: 11 + rng() * 12,
-        alt: 12.5 + rng() * 13.5,
-        speed: (0.14 + rng() * 0.10) * (rng() < 0.5 ? 1 : -1),
-        phase,
-      });
-    }
+// Analytical elliptical thermal flight path + banking + heading in GPU vertex shader
+float ang = bPhase + uTime * aOrbitB.y;
+float ca = cos(ang);
+float sa = sin(ang);
+vec3 posW = vec3(
+  aOrbitA.x + ca * aOrbitA.z,
+  aOrbitB.x + sin(ang * 2.0 + bPhase) * 1.15,
+  aOrbitA.y + sa * aOrbitA.w
+);
+vec3 vel = vec3(
+  -sa * aOrbitA.z * aOrbitB.y,
+  cos(ang * 2.0 + bPhase) * 2.30 * aOrbitB.y,
+  ca * aOrbitA.w * aOrbitB.y
+);
+vec3 fwd = normalize(vel + vec3(0.0, 0.0, 1e-4));
+vec3 right0 = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+vec3 up0 = cross(fwd, right0);
+float bank = aFlap.y + sin(ang * 2.0) * 0.08;
+float cb = cos(bank);
+float sb = sin(bank);
+vec3 rightB = right0 * cb + up0 * sb;
+vec3 upB = up0 * cb - right0 * sb;
+transformed = posW + rightB * transformed.x + upB * transformed.y + fwd * transformed.z;`
+        );
+    };
+    mat.customProgramCacheKey = () => 'bird_gpu_flight_v1';
+
+    const flyerIM = new InstancedMesh(geo, mat, flockCount);
+    flyerIM.castShadow = false;
+    flyerIM.receiveShadow = false;
+    flyerIM.frustumCulled = false;
+    dummy.position.set(0, 0, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    for (let i = 0; i < flockCount; i++) flyerIM.setMatrixAt(i, dummy.matrix);
+    flyerIM.instanceMatrix.needsUpdate = true;
+    scene.add(flyerIM);
   }
 
-  // 2. Perched Birds resting quietly on the snapped overpass beam & leaning streetlight arm
-  const perchers = [];
-  if (birdPerchProto) {
-    // Three.js coords: Blender (x, y, z) -> Three.js (x, z, -y)
-    const perchSpots = [
-      // On left snapped overpass concrete barrier overlooking the sunlit gap!
-      { pos: [-5.1, 8.38, -9.85], yaw: 0.65, phase: 0.4 },
-      { pos: [-4.4, 8.38, -9.82], yaw: -0.35, phase: 2.3 },
-      // On leaning midground left streetlight arm
-      { pos: [-5.35, 7.65, 1.85], yaw: 1.15, phase: 4.1 },
-    ];
-    for (const sp of perchSpots) {
-      const b = birdPerchProto.clone();
-      b.position.set(sp.pos[0], sp.pos[1], sp.pos[2]);
-      b.rotation.y = sp.yaw;
-      b.scale.setScalar(1.08);
-      scene.add(b);
-      perchers.push({ mesh: b, baseYaw: sp.yaw, phase: sp.phase });
+  // 2. Static GPU-driven Perched Birds (3 birds -> 1 InstancedMesh, 0 CPU uploads/frame!)
+  const perchSpots = [
+    { pos: [-5.1, 8.38, -9.85], yaw: 0.65, phase: 0.4 },
+    { pos: [-4.4, 8.38, -9.82], yaw: -0.35, phase: 2.3 },
+    { pos: [-5.35, 7.65, 1.85], yaw: 1.15, phase: 4.1 },
+  ];
+  if (birdPerchMesh) {
+    const pGeo = birdPerchMesh.geometry.clone();
+    const pPhases = new Float32Array(perchSpots.map((s) => s.phase));
+    pGeo.setAttribute('aPerchPhase', new InstancedBufferAttribute(pPhases, 1));
+
+    const pMat = birdPerchMesh.material.clone();
+    pMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = sharedUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\nattribute float aPerchPhase;\nuniform float uTime;`)
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+float cyc = sin(uTime * 0.75 + aPerchPhase);
+float glance = pow(max(0.0, cyc), 5.0) * 0.45 * sign(sin(uTime * 0.23 + aPerchPhase));
+float cg = cos(glance);
+float sg = sin(glance);
+float rx = transformed.x * cg - transformed.z * sg;
+float rz = transformed.x * sg + transformed.z * cg;
+transformed.x = rx;
+transformed.z = rz;
+transformed.y += sin(uTime * 2.2 + aPerchPhase) * 0.005 * smoothstep(0.06, 0.16, position.y);`
+        );
+    };
+    pMat.customProgramCacheKey = () => 'bird_gpu_perch_v1';
+
+    const percherIM = new InstancedMesh(pGeo, pMat, perchSpots.length);
+    percherIM.castShadow = false;
+    percherIM.receiveShadow = true;
+    for (let i = 0; i < perchSpots.length; i++) {
+      const s = perchSpots[i];
+      dummy.position.set(s.pos[0], s.pos[1], s.pos[2]);
+      dummy.rotation.set(0, s.yaw, 0);
+      dummy.scale.setScalar(1.08);
+      dummy.updateMatrix();
+      percherIM.setMatrixAt(i, dummy.matrix);
     }
+    percherIM.instanceMatrix.needsUpdate = true;
+    percherIM.computeBoundingSphere();
+    scene.add(percherIM);
   }
 
-  // 3. Wild Stag Deer grazing/looking peacefully in the dappled grove clearing beyond the snapped overpass!
-  // Positioned at Three.js (-2.4, ground, -23.8) — visible in golden light through the broken overpass gap!
+  // 3. Articulated Wild Stag Deer grazing & scanning in the sunlit mid-far grove
   let deerGroup = null;
   let deerNeckPivot = null;
   if (deerBody) {
@@ -105,60 +183,27 @@ transformed.y += (beat * 0.16 * glideEnv + dihedral) * wingMask;`
     const dz = -25.8;
     const dy = groundHeightThree(dx, dz) - 0.02;
     deerGroup.position.set(dx, dy, dz);
-    // Broadside three-quarter silhouette catching warm golden sun across the open wild grove clearing
     deerGroup.rotation.y = 1.95;
     deerGroup.scale.setScalar(1.14);
     scene.add(deerGroup);
   }
 
   function update(time) {
-    // Update soaring birds along smooth banking elliptical thermals
-    for (const f of flyers) {
-      const a = f.phase + time * f.speed;
-      const x = f.cx + Math.cos(a) * f.rx;
-      const z = f.cz + Math.sin(a) * f.rz;
-      const y = f.alt + Math.sin(a * 2.0 + f.phase) * 1.15;
-      const vx = -Math.sin(a) * f.rx * f.speed;
-      const vz = Math.cos(a) * f.rz * f.speed;
-      const vy = Math.cos(a * 2.0 + f.phase) * 1.15 * 2.0 * f.speed;
+    if (!deerGroup || !deerNeckPivot) return;
+    const breath = 1.0 + Math.sin(time * 1.65) * 0.008;
+    deerBody.scale.set(breath, 1.0, 1.0);
 
-      f.mesh.position.set(x, y, z);
-      // Local forward is +Z (exported from Blender -Y)
-      const yaw = Math.atan2(vx, vz);
-      const speedXZ = Math.hypot(vx, vz);
-      const pitch = -Math.atan2(vy, Math.max(speedXZ, 0.01));
-      const bank = (f.speed > 0 ? 0.28 : -0.28) + Math.sin(a * 2.0) * 0.08;
-      f.mesh.rotation.order = 'YXZ';
-      f.mesh.rotation.set(pitch, yaw, bank);
+    const cyc = (time * 0.055) % 1.0;
+    let grazePitch = 0;
+    if (cyc > 0.25 && cyc < 0.78) {
+      const u = (cyc - 0.25) / 0.53;
+      const env = Math.sin(u * Math.PI);
+      grazePitch = Math.pow(env, 0.7) * 0.78 + Math.sin(time * 2.8) * 0.04 * env;
     }
-
-    // Subtle perched bird head glances & breathing bob
-    for (const p of perchers) {
-      const cycle = Math.sin(time * 0.75 + p.phase);
-      const glance = Math.pow(Math.max(0, cycle), 5.0) * 0.48 * Math.sign(Math.sin(time * 0.23 + p.phase));
-      p.mesh.rotation.y = p.baseYaw + glance;
-      p.mesh.rotation.x = Math.sin(time * 2.2 + p.phase) * 0.03;
-    }
-
-    // Peaceful wild deer breathing + slow graze-and-alert cycle
-    if (deerGroup && deerNeckPivot) {
-      // Gentle chest breathing pulse
-      const breath = 1.0 + Math.sin(time * 1.65) * 0.008;
-      deerBody.scale.set(breath, 1.0, 1.0);
-
-      // Smooth 18-second behavioral loop: head up alert -> smoothly bow to graze/drink -> pause -> lift alert
-      const cyc = (time * 0.055) % 1.0;
-      let grazePitch = 0;
-      if (cyc > 0.25 && cyc < 0.78) {
-        const u = (cyc - 0.25) / 0.53;
-        const env = Math.sin(u * Math.PI);
-        grazePitch = Math.pow(env, 0.7) * 0.78 + Math.sin(time * 2.8) * 0.04 * env;
-      }
-      const alertYaw = Math.sin(time * 0.38) * 0.22 * (1.0 - Math.min(1.0, grazePitch * 1.4));
-      deerNeckPivot.rotation.order = 'YXZ';
-      deerNeckPivot.rotation.set(grazePitch, alertYaw, 0);
-    }
+    const alertYaw = Math.sin(time * 0.38) * 0.22 * (1.0 - Math.min(1.0, grazePitch * 1.4));
+    deerNeckPivot.rotation.order = 'YXZ';
+    deerNeckPivot.rotation.set(grazePitch, alertYaw, 0);
   }
 
-  return { update, birdCount: flyers.length + perchers.length, hasDeer: Boolean(deerGroup) };
+  return { update, birdCount: flockCount + perchSpots.length, hasDeer: Boolean(deerGroup) };
 }

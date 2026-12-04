@@ -1,0 +1,87 @@
+{
+  "ok": true,
+  "errors": [],
+  "warnings_count": 0,
+  "warnings": [],
+  "sizes_kb": {
+    "dist_html": 3498.4,
+    "architecture_glb": 2899.8,
+    "organic_glb": 757.5
+  },
+  "startup_ms": 2313.0,
+  "texture_leak_delta": 0,
+  "presets_720p": {
+    "street": {
+      "avgMs": 16.66,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 60,
+      "calls": 144,
+      "mirrorCalls": 62,
+      "mirrorSkipped": false,
+      "triangles": 526423,
+      "geometries": 64,
+      "textures": 49,
+      "programs": 37
+    },
+    "puddle": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 60,
+      "calls": 144,
+      "mirrorCalls": 61,
+      "mirrorSkipped": false,
+      "triangles": 526423,
+      "geometries": 64,
+      "textures": 49,
+      "programs": 37
+    },
+    "overpass": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 60,
+      "calls": 140,
+      "mirrorCalls": 0,
+      "mirrorSkipped": true,
+      "triangles": 520577,
+      "geometries": 64,
+      "textures": 49,
+      "programs": 37
+    },
+    "rooftop": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60,
+      "calls": 145,
+      "mirrorCalls": 63,
+      "mirrorSkipped": false,
+      "triangles": 526475,
+      "geometries": 64,
+      "textures": 49,
+      "programs": 37
+    }
+  },
+  "stress_1080p": {
+    "street": {
+      "avgMs": 16.66,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60
+    },
+    "puddle": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60
+    }
+  },
+  "checks": {
+    "puddle_button": true,
+    "tour_toggle": true,
+    "reset_camera": true,
+    "film_deterministic": true
+  }
+}

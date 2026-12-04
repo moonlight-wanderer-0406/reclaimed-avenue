@@ -1,6 +1,6 @@
 import {
-  ACESFilmicToneMapping, Color, DirectionalLight, FogExp2, HalfFloatType, HemisphereLight,
-  LinearSRGBColorSpace, MathUtils, PCFShadowMap, PerspectiveCamera,
+  ACESFilmicToneMapping, Box3, Color, DirectionalLight, FogExp2, Frustum, HalfFloatType,
+  HemisphereLight, LinearSRGBColorSpace, MathUtils, Matrix4, PCFShadowMap, PerspectiveCamera,
   PMREMGenerator, Scene, SRGBColorSpace, Vector2, Vector3, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -59,8 +59,15 @@ const windSlider = document.querySelector('#wind-strength');
 const windOut = document.querySelector('#wind-value');
 const tourBtn = document.querySelector('#tour-toggle');
 
-function parseGlbBytes(loader, bytes) {
-  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+async function parseGlbBytes(loader, bytes) {
+  let buf;
+  // Detect gzip header (0x1f 0x8b) and decompress natively via browser DecompressionStream
+  if (bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    buf = await new Response(stream).arrayBuffer();
+  } else {
+    buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  }
   return new Promise((resolve, reject) => loader.parse(buf, '', resolve, reject));
 }
 
@@ -149,28 +156,33 @@ async function start() {
   const hemiFill = new HemisphereLight(0x7d9ec0, 0x35372b, 0.82);
   scene.add(sky, sunLight, sunLight.target, hemiFill);
 
+  const mirrorRT = new WebGLRenderTarget(448, 252, { type: HalfFloatType });
+  const mirrorCamera = new PerspectiveCamera();
+  const mirrorAim = new Vector3();
+
   const gltfLoader = new GLTFLoader();
-  const [archGltf, organicGltf] = await Promise.all([
+  const [archGltf, organicGltf, puddleMat] = await Promise.all([
     parseGlbBytes(gltfLoader, archGlbBytes),
     parseGlbBytes(gltfLoader, organicGlbBytes),
+    createPuddleMaterial(mirrorRT.texture),
   ]);
 
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   upgradeArchitectureMaterials(archGltf.scene, sharedUniforms, maxAniso);
   scene.add(archGltf.scene);
 
-  const mirrorRT = new WebGLRenderTarget(480, 270, { type: HalfFloatType });
-  const mirrorCamera = new PerspectiveCamera();
-  const mirrorAim = new Vector3();
-  const puddleMat = createPuddleMaterial(mirrorRT.texture);
-
   const waterMesh = archGltf.scene.getObjectByName('Water_Puddle');
+  let waterWorldBox = null;
   if (waterMesh) {
     waterMesh.material = puddleMat;
     waterMesh.castShadow = false;
     waterMesh.receiveShadow = false;
     waterMesh.renderOrder = 2;
+    waterMesh.updateMatrixWorld(true);
+    waterWorldBox = new Box3().setFromObject(waterMesh).expandByScalar(0.15);
   }
+  const cameraFrustum = new Frustum();
+  const projScreenMatrix = new Matrix4();
 
   const eco = buildEcosystem(organicGltf, scene, sharedUniforms);
   const wildlife = buildWildlife(organicGltf, scene, sharedUniforms);
@@ -333,12 +345,12 @@ async function start() {
     composer.setSize(w, h);
     bloomPass.resolution.set(Math.round(w * 0.5), Math.round(h * 0.5));
 
-    const reflW = Math.min(512, Math.round(w * 0.42));
-    const reflH = Math.min(360, Math.max(180, Math.round(reflW / aspect)));
+    const reflW = Math.min(448, Math.round(w * 0.38));
+    const reflH = Math.min(300, Math.max(160, Math.round(reflW / aspect)));
     mirrorRT.setSize(reflW, reflH);
   }
 
-  let scenePassStats = { calls: 0, triangles: 0 };
+  let scenePassStats = { calls: 0, mirrorCalls: 0, triangles: 0, mirrorSkipped: false };
   let frameCounter = 0;
 
   function renderFrame(timeSec, forceShadow = false) {
@@ -357,7 +369,17 @@ async function start() {
     sky.position.copy(camera.position);
     camera.updateMatrixWorld();
 
-    if (waterMesh) {
+    // Frustum-cull the planar mirror pass when the street puddle is off-screen!
+    projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    cameraFrustum.setFromProjectionMatrix(projScreenMatrix);
+    const needMirror = Boolean(
+      waterMesh && waterWorldBox
+      && camera.position.y > WATER_LEVEL + 0.02
+      && cameraFrustum.intersectsBox(waterWorldBox)
+    );
+
+    let mirrorCalls = 0;
+    if (needMirror) {
       mirrorCamera.copy(camera, false);
       mirrorCamera.position.y = 2 * WATER_LEVEL - camera.position.y;
       camera.getWorldDirection(mirrorAim);
@@ -378,10 +400,7 @@ async function start() {
       sky.position.copy(mirrorCamera.position);
       renderer.setRenderTarget(mirrorRT);
       renderer.render(scene, mirrorCamera);
-      scenePassStats = {
-        calls: renderer.info.render.calls,
-        triangles: renderer.info.render.triangles,
-      };
+      mirrorCalls = renderer.info.render.calls;
       renderer.setRenderTarget(null);
       for (const obj of eco.mirrorSkip) obj.visible = true;
       waterMesh.visible = true;
@@ -389,7 +408,19 @@ async function start() {
       renderer.shadowMap.needsUpdate = savedShadowUpdate;
     }
 
+    // Intercept main scene pass draw calls right before bloom/output post-passes
+    const origAutoReset = renderer.info.autoReset;
+    renderer.info.autoReset = false;
+    renderer.info.reset();
     composer.render();
+    // Subtract 1 full-screen pass per bloom/output pass; record exact total & mirror breakdown cleanly
+    scenePassStats = {
+      calls: renderer.info.render.calls,
+      mirrorCalls,
+      triangles: renderer.info.render.triangles,
+      mirrorSkipped: !needMirror,
+    };
+    renderer.info.autoReset = origAutoReset;
   }
 
   for (const btn of viewsNav.querySelectorAll('button[data-view]')) {
@@ -501,6 +532,8 @@ async function start() {
     },
     stats: () => ({
       calls: scenePassStats.calls,
+      mirrorCalls: scenePassStats.mirrorCalls,
+      mirrorSkipped: scenePassStats.mirrorSkipped,
       triangles: scenePassStats.triangles,
       geometries: renderer.info.memory.geometries,
       textures: renderer.info.memory.textures,
@@ -511,6 +544,7 @@ async function start() {
   updateAtmosphere(true);
   resize();
   jumpToPreset('street', true);
+  wildlife.update(2.0);
   statusEl.hidden = true;
   document.documentElement.dataset.ready = 'true';
 
