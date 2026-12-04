@@ -172,6 +172,15 @@ transformed.y += sin(uTime * 2.2 + aPerchPhase) * 0.005 * smoothstep(0.06, 0.16,
       if (!c.isMesh) return;
       c.castShadow = true;
       c.receiveShadow = true;
+      // Authentic matte velvety deer fur (eliminates smooth plastic spine highlight!)
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      for (const m of mats) {
+        if (m && m.name === 'M_Deer_Coat') {
+          m.roughness = 0.95;
+          m.metalness = 0.0;
+          m.envMapIntensity = 0.35;
+        }
+      }
     });
     deerGroup.add(deerBody);
     deerNeckPivot = deerBody.getObjectByName('Wildlife_Deer_NeckHead') || deerNeck;

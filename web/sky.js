@@ -51,41 +51,41 @@ void main() {
   float sunY = clamp(sun.y, 0.06, 0.65);
   float golden = 1.0 - smoothstep(0.09, 0.40, sunY);
 
-  // Rich post-rain sky: deep cool cerulean-slate zenith -> misty teal-blue -> warm golden-amber horizon
-  vec3 zenithCol = mix(vec3(0.08, 0.21, 0.39), vec3(0.06, 0.13, 0.25), golden);
-  vec3 midSkyCol = mix(vec3(0.24, 0.39, 0.52), vec3(0.26, 0.31, 0.40), golden);
-  vec3 horizCol = mix(vec3(0.56, 0.60, 0.58), vec3(0.76, 0.54, 0.36), golden);
-  vec3 groundCol = vec3(0.07, 0.09, 0.07);
+  // Rich post-rain sky: deep cool cerulean-slate zenith -> crisp blue-grey mid sky -> golden horizon
+  vec3 zenithCol = mix(vec3(0.06, 0.18, 0.38), vec3(0.05, 0.11, 0.24), golden);
+  vec3 midSkyCol = mix(vec3(0.20, 0.36, 0.52), vec3(0.23, 0.28, 0.39), golden);
+  vec3 horizCol = mix(vec3(0.54, 0.58, 0.56), vec3(0.76, 0.53, 0.34), golden);
+  vec3 groundCol = vec3(0.06, 0.08, 0.06);
 
-  float hT = pow(1.0 - max(elev, 0.0), 5.2);
-  vec3 sky = mix(zenithCol, midSkyCol, smoothstep(0.55, 0.05, max(elev, 0.0)));
-  sky = mix(sky, horizCol, clamp(hT * (0.68 + 0.18 * uHaze), 0.0, 0.88));
+  float hT = pow(1.0 - max(elev, 0.0), 5.8);
+  vec3 sky = mix(zenithCol, midSkyCol, smoothstep(0.52, 0.04, max(elev, 0.0)));
+  sky = mix(sky, horizCol, clamp(hT * (0.64 + 0.18 * uHaze), 0.0, 0.86));
 
   // Physically restrained Mie solar scattering & warm golden horizon band near sun
   float mu = max(dot(dir, sun), 0.0);
-  vec3 mieCol = mix(vec3(0.95, 0.78, 0.54), vec3(1.0, 0.56, 0.24), golden);
-  sky += mieCol * pow(mu, 5.0) * (0.30 + 0.24 * golden);
-  sky += mieCol * pow(mu, 42.0) * 0.48;
+  vec3 mieCol = mix(vec3(0.96, 0.78, 0.52), vec3(1.0, 0.54, 0.22), golden);
+  sky += mieCol * pow(mu, 5.5) * (0.28 + 0.24 * golden);
+  sky += mieCol * pow(mu, 44.0) * 0.45;
   float sunDisc = smoothstep(0.9990, 0.9997, mu);
-  sky += vec3(2.2, 1.6, 1.0) * sunDisc;
+  sky += vec3(2.2, 1.55, 0.95) * sunDisc;
 
-  // Sculptural post-rain broken cumulus clouds visible cleanly down to street-canyon gap!
+  // Sculptural post-rain broken cumulus clouds with crisp blue-slate windows visible in sky & puddle mirror!
   if (elev > 0.01) {
-    vec2 cloudUV = dir.xz / (elev + 0.18) * 1.05 + vec2(uTime * 0.004, -uTime * 0.002);
+    vec2 cloudUV = dir.xz / (elev + 0.15) * 1.15 + vec2(uTime * 0.004, -uTime * 0.002);
     float c1 = fbm(cloudUV);
-    float c2 = fbm(cloudUV * 2.3 + vec2(4.1, -2.3));
-    float density = smoothstep(0.40, 0.72, c1 * 0.65 + c2 * 0.40);
-    density *= smoothstep(0.015, 0.085, elev) * (1.0 - smoothstep(0.78, 0.99, elev) * 0.2);
+    float c2 = fbm(cloudUV * 2.4 + vec2(4.1, -2.3));
+    float density = smoothstep(0.45, 0.74, c1 * 0.64 + c2 * 0.42);
+    density *= smoothstep(0.012, 0.075, elev) * (1.0 - smoothstep(0.80, 0.99, elev) * 0.18);
 
-    vec2 sunOff = sun.xz / max(sun.y + 0.22, 0.22) * 0.18;
+    vec2 sunOff = sun.xz / max(sun.y + 0.20, 0.20) * 0.19;
     float cSun = fbm(cloudUV + sunOff);
-    float lit = clamp(0.48 + (c1 - cSun) * 3.2, 0.10, 1.0);
+    float lit = clamp(0.42 + (c1 - cSun) * 3.8, 0.08, 1.0);
 
-    vec3 cloudShadow = mix(vec3(0.11, 0.16, 0.24), vec3(0.14, 0.13, 0.18), golden);
-    vec3 cloudLight = mix(vec3(0.92, 0.85, 0.72), vec3(1.0, 0.70, 0.40), golden);
+    vec3 cloudShadow = mix(vec3(0.09, 0.14, 0.22), vec3(0.13, 0.12, 0.17), golden);
+    vec3 cloudLight = mix(vec3(0.95, 0.87, 0.72), vec3(1.0, 0.68, 0.36), golden);
     vec3 cloudCol = mix(cloudShadow, cloudLight, lit);
-    cloudCol += mieCol * pow(mu, 4.0) * (1.0 - density * 0.45) * 0.58;
-    sky = mix(sky, cloudCol, density * 0.92);
+    cloudCol += mieCol * pow(mu, 4.0) * (1.0 - density * 0.45) * 0.62;
+    sky = mix(sky, cloudCol, density * 0.94);
   }
 
   // Subtle horizon aerial blend & below-horizon earth bounce for IBL

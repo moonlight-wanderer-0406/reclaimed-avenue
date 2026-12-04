@@ -61,7 +61,6 @@ float wetNoise(vec2 p) {
 float computeWetness(vec3 wp) {
   float hAbove = wp.y - ${WATER_LEVEL.toFixed(4)};
   float n = wetNoise(wp.xz * 0.55) * 0.65 + wetNoise(wp.xz * 1.85) * 0.35;
-  // Crisp natural rain-soaked dark margin extending ~0.16m around the puddle bank
   float inPuddleZone = smoothstep(14.5, 4.5, length(wp.xz - vec2(-0.5, 7.2)));
   float shoreWet = (1.0 - smoothstep(-0.01, 0.14 + n * 0.08, hAbove)) * inPuddleZone;
   float dampPatch = smoothstep(0.60, 0.82, n) * (1.0 - smoothstep(0.02, 0.22, hAbove)) * 0.45;
@@ -72,15 +71,18 @@ float computeWetness(vec3 wp) {
         '#include <color_fragment>',
         `#include <color_fragment>
 float wetFactor = computeWetness(vWorldPosWet);
-// Saturated porous asphalt turns noticeably DARKER around puddle banks!
-diffuseColor.rgb *= mix(1.0, 0.26, wetFactor);`
+float siltRim = (1.0 - smoothstep(0.0, 0.075, vWorldPosWet.y - ${WATER_LEVEL.toFixed(4)})) * wetFactor;
+// Rain-soaked porous asphalt & dark silt rim turn rich dark charcoal-umber (zero pale grazing smear!)
+diffuseColor.rgb *= mix(1.0, 0.22, wetFactor);
+diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.68, 0.66, 0.58), siltRim * 0.55);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
 float wetR = computeWetness(vWorldPosWet);
-// Subtle damp sheen without washing out into an unoccluded bright white PMREM ring
-roughnessFactor = mix(roughnessFactor, 0.38, wetR * 0.82);`
+float microGrit = wetNoise(vWorldPosWet.xz * 8.5);
+// Keep damp asphalt textured & dark (roughness ~0.48-0.62) so only the actual puddle mirror reflects cleanly!
+roughnessFactor = mix(roughnessFactor, 0.48 + microGrit * 0.16, wetR * 0.80);`
       );
   };
   mat.customProgramCacheKey = () => 'wetness_puddle_v1';

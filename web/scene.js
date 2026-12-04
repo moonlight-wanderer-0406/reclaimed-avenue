@@ -18,6 +18,7 @@ import { createPuddleMaterial } from './water.js';
 import { upgradeArchitectureMaterials } from './materials.js';
 import { buildEcosystem } from './ecosystem.js';
 import { buildWildlife } from './wildlife.js';
+import { createSunBeams } from './sunbeams.js';
 
 const PRESETS = {
   street: {
@@ -143,15 +144,16 @@ async function start() {
   const sunLight = new DirectionalLight(0xffcb8c, 3.85);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.left = -28;
-  sunLight.shadow.camera.right = 28;
-  sunLight.shadow.camera.top = 28;
-  sunLight.shadow.camera.bottom = -28;
+  sunLight.shadow.camera.left = -30;
+  sunLight.shadow.camera.right = 30;
+  sunLight.shadow.camera.top = 32;
+  sunLight.shadow.camera.bottom = -32;
   sunLight.shadow.camera.near = 4;
-  sunLight.shadow.camera.far = 115;
+  sunLight.shadow.camera.far = 120;
   sunLight.shadow.bias = -0.00085;
   sunLight.shadow.normalBias = 0.055;
-  sunLight.target.position.set(0, 2.5, -6);
+  sunLight.shadow.radius = 2.4;
+  sunLight.target.position.set(0, 2.5, -10);
 
   const hemiFill = new HemisphereLight(0x7d9ec0, 0x35372b, 0.82);
   scene.add(sky, sunLight, sunLight.target, hemiFill);
@@ -186,6 +188,9 @@ async function start() {
 
   const eco = buildEcosystem(organicGltf, scene, sharedUniforms);
   const wildlife = buildWildlife(organicGltf, scene, sharedUniforms);
+  const sunBeams = createSunBeams(sharedUniforms);
+  scene.add(sunBeams);
+  eco.mirrorSkip.push(sunBeams);
 
   const composerRT = new WebGLRenderTarget(1280, 720, { samples: 4 });
   const composer = new EffectComposer(renderer, composerRT);
@@ -224,6 +229,7 @@ async function start() {
     sky.material.uniforms.uHaze.value = fogScale;
     skyForIBL.material.uniforms.uSunDir.value.copy(scratchSunDir);
     skyForIBL.material.uniforms.uHaze.value = fogScale;
+    sunBeams.material.uniforms.uHaze.value = fogScale;
 
     const golden = 1.0 - MathUtils.smoothstep(elevDeg, 7, 26);
     scratchSunCol.setRGB(
