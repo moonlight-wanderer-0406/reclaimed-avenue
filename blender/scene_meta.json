@@ -1,0 +1,148 @@
+{
+  "blend": "C:\\Users\\\u5c39\u601d\u6e90\\real-time running 3D scene\\scenes\\reclaimed-avenue\\blender\\reclaimed_architecture.blend",
+  "water_level": -0.085,
+  "objects": {
+    "Bldg_EastCollapse": {
+      "tris": 6822,
+      "dims": [
+        18.39,
+        18.76,
+        18.03
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Interior_Dark",
+        "M_Broken_Glass"
+      ]
+    },
+    "Bldg_FarBackdrop": {
+      "tris": 2416,
+      "dims": [
+        16.55,
+        12.05,
+        22.91
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Interior_Dark"
+      ]
+    },
+    "Bldg_NorthTowerL": {
+      "tris": 3628,
+      "dims": [
+        15.95,
+        15.3,
+        33.51
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Interior_Dark"
+      ]
+    },
+    "Bldg_NorthTowerR": {
+      "tris": 4600,
+      "dims": [
+        16.15,
+        16.08,
+        37.87
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Interior_Dark"
+      ]
+    },
+    "Bldg_WestOffice": {
+      "tris": 6594,
+      "dims": [
+        13.88,
+        19.95,
+        23.9
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Interior_Dark",
+        "M_Broken_Glass"
+      ]
+    },
+    "Props_Street": {
+      "tris": 1808,
+      "dims": [
+        19.09,
+        34.64,
+        8.68
+      ],
+      "materials": [
+        "M_Rust_Metal",
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Concrete_Mossy"
+      ]
+    },
+    "Street_Curbs": {
+      "tris": 432,
+      "dims": [
+        13.16,
+        47.98,
+        0.5
+      ],
+      "materials": [
+        "M_Concrete_Mossy"
+      ]
+    },
+    "Struct_Overpass": {
+      "tris": 6216,
+      "dims": [
+        54.0,
+        13.17,
+        9.82
+      ],
+      "materials": [
+        "M_Concrete_Wall",
+        "M_Concrete_Broken",
+        "M_Rust_Metal",
+        "M_Concrete_Mossy",
+        "M_Asphalt_Road"
+      ]
+    },
+    "Terrain_Street": {
+      "tris": 25024,
+      "dims": [
+        68.0,
+        102.0,
+        2.0
+      ],
+      "materials": [
+        "M_Asphalt_Road",
+        "M_Concrete_Mossy",
+        "M_Moss_Earth"
+      ]
+    },
+    "Water_Puddle": {
+      "tris": 1400,
+      "dims": [
+        8.33,
+        13.16,
+        0.0
+      ],
+      "materials": [
+        "M_Water_Puddle"
+      ]
+    }
+  },
+  "total_tris": 58940
+}

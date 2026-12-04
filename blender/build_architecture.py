@@ -1,0 +1,1279 @@
+"""Build Reclaimed Avenue architecture, snapped overpass, terrain, puddle, and props in Blender 5.2+.
+
+Coordinate contract:
+  Blender metric (1 unit = 1 m), Z-up, camera-facing avenue opens toward -Y.
+  glTF export (export_yup=True) maps Blender (x, y, z) -> Three.js (x, z, -y).
+"""
+import json
+import math
+import random
+from pathlib import Path
+import bpy
+import bmesh
+from mathutils import Vector, Matrix, Euler
+
+SCENE_DIR = Path(__file__).resolve().parent.parent
+TEX_DIR = SCENE_DIR / "textures"
+OUT_BLEND = SCENE_DIR / "blender" / "reclaimed_architecture.blend"
+OUT_META = SCENE_DIR / "blender" / "scene_meta.json"
+
+WATER_LEVEL = -0.085
+
+
+def ground_height(x: float, y: float) -> float:
+    """Shared deterministic terrain & street height in Blender (x, y) coordinates."""
+    # Gentle longitudinal street undulation + crown
+    undul = 0.055 * math.sin(y * 0.14 + 0.4) + 0.035 * math.cos(x * 0.28 - y * 0.09)
+    # Street crown vs raised cracked sidewalks (road width |x| < 6.4)
+    ax = abs(x)
+    if ax <= 6.2:
+        road_base = 0.04 * (1.0 - (ax / 6.2) ** 2) + undul
+    elif ax < 6.65:
+        t = (ax - 6.2) / 0.45
+        s = t * t * (3.0 - 2.0 * t)
+        road_base = s * 0.19 + undul * 0.8
+    else:
+        road_base = 0.19 + undul * 0.7 + max(0.0, ax - 10.5) * 0.035
+
+    # Primary irregular puddle basin centered at Blender (x=-0.75, y=-8.4) -> Three.js (x=-0.75, z=+8.4)
+    dx1 = (x + 0.75) / 3.75
+    dy1 = (y + 8.4) / 6.15
+    ang1 = math.atan2(dy1, dx1)
+    warp1 = 1.0 + 0.18 * math.sin(ang1 * 2.0 + 0.7) + 0.11 * math.cos(ang1 * 3.0 - 1.1) + 0.07 * math.sin(ang1 * 5.0)
+    r1 = math.sqrt(dx1 * dx1 + dy1 * dy1) / warp1
+    basin1 = -0.255 * max(0.0, 1.0 - r1 * r1) ** 1.45 if r1 < 1.0 else 0.0
+
+    # Secondary smaller pothole puddle at (x=2.35, y=-3.4)
+    dx2 = (x - 2.35) / 1.85
+    dy2 = (y + 3.4) / 2.65
+    r2 = math.sqrt(dx2 * dx2 + dy2 * dy2)
+    basin2 = -0.175 * max(0.0, 1.0 - r2 * r2) ** 1.4 if r2 < 1.0 else 0.0
+
+    # Cracked sunken dip near foreground right
+    dx3 = (x - 2.8) / 2.2
+    dy3 = (y + 15.2) / 2.4
+    r3 = math.sqrt(dx3 * dx3 + dy3 * dy3)
+    dip3 = -0.09 * max(0.0, 1.0 - r3 * r3) if r3 < 1.0 else 0.0
+
+    # Rubble mound rise under collapsed East corner (x=9.5, y=-9.2)
+    rx1 = (x - 9.8) / 5.0
+    ry1 = (y + 9.2) / 6.2
+    rr1 = math.sqrt(rx1 * rx1 + ry1 * ry1)
+    mound1 = 1.65 * max(0.0, 1.0 - rr1 * rr1) ** 1.75 if rr1 < 1.0 else 0.0
+
+    # Rubble mound under collapsed overpass span (x=0.4, y=18.2)
+    rx2 = (x - 0.4) / 6.2
+    ry2 = (y - 18.2) / 5.4
+    rr2 = math.sqrt(rx2 * rx2 + ry2 * ry2)
+    mound2 = 1.25 * max(0.0, 1.0 - rr2 * rr2) ** 1.65 if rr2 < 1.0 else 0.0
+
+    # Overgrown wild grove earth rise beyond overpass (y > 20)
+    grove = 0.0
+    if y > 18.0:
+        gt = min(1.0, (y - 18.0) / 16.0)
+        grove = gt * (0.28 + 0.25 * math.sin(x * 0.22) * math.cos(y * 0.17))
+
+    return road_base + basin1 + basin2 + dip3 + mound1 + mound2 + grove
+
+
+def clear_scene() -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.unit_settings.system = "METRIC"
+    scene.unit_settings.scale_length = 1.0
+
+
+def get_or_create_collection(name: str, parent=None):
+    col = bpy.data.collections.get(name)
+    if col is None:
+        col = bpy.data.collections.new(name)
+        (parent or bpy.context.scene.collection).children.link(col)
+    return col
+
+
+def load_image(filename: str, is_data: bool = False):
+    path = TEX_DIR / filename
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing texture: {path}")
+    img = bpy.data.images.load(str(path), check_existing=True)
+    img.colorspace_settings.name = "Non-Color" if is_data else "sRGB"
+    return img
+
+
+def ensure_gltf_ao_group():
+    grp = bpy.data.node_groups.get("glTF Material Output")
+    if grp is not None:
+        return grp
+    grp = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+    grp.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    return grp
+
+
+def build_pbr_material(name: str, prefix: str, uv_scale: float = 1.0,
+                       normal_strength: float = 1.0, tint: tuple[float, float, float] | None = None,
+                       rough_mult: float = 1.0, use_vcol: bool = False):
+    """Build standard glTF-ready PBR material using Albedo + Normal + ORM textures."""
+    mat = bpy.data.materials.new(name)
+    mat.use_backface_culling = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tex_coord = nt.nodes.new("ShaderNodeTexCoord")
+    mapping = nt.nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (uv_scale, uv_scale, uv_scale)
+    nt.links.new(tex_coord.outputs["UV"], mapping.inputs["Vector"])
+
+    # Albedo
+    t_alb = nt.nodes.new("ShaderNodeTexImage")
+    t_alb.image = load_image(f"T_{prefix}_Albedo.png", is_data=False)
+    nt.links.new(mapping.outputs["Vector"], t_alb.inputs["Vector"])
+
+    color_out = t_alb.outputs["Color"]
+    if tint is not None:
+        mix_t = nt.nodes.new("ShaderNodeMix")
+        mix_t.data_type = "RGBA"
+        mix_t.blend_type = "MULTIPLY"
+        mix_t.inputs["Factor"].default_value = 1.0
+        mix_t.inputs["B"].default_value = (*tint, 1.0)
+        nt.links.new(color_out, mix_t.inputs["A"])
+        color_out = mix_t.outputs["Result"]
+
+    if use_vcol:
+        vcol = nt.nodes.new("ShaderNodeVertexColor")
+        vcol.layer_name = "Col"
+        mix_v = nt.nodes.new("ShaderNodeMix")
+        mix_v.data_type = "RGBA"
+        mix_v.blend_type = "MULTIPLY"
+        mix_v.inputs["Factor"].default_value = 0.85
+        nt.links.new(color_out, mix_v.inputs["A"])
+        nt.links.new(vcol.outputs["Color"], mix_v.inputs["B"])
+        color_out = mix_v.outputs["Result"]
+
+    nt.links.new(color_out, bsdf.inputs["Base Color"])
+
+    # ORM (R=AO, G=Roughness, B=Metallic)
+    t_orm = nt.nodes.new("ShaderNodeTexImage")
+    t_orm.image = load_image(f"T_{prefix}_ORM.png", is_data=True)
+    nt.links.new(mapping.outputs["Vector"], t_orm.inputs["Vector"])
+
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(t_orm.outputs["Color"], sep.inputs["Color"])
+
+    if abs(rough_mult - 1.0) > 1e-3:
+        rmul = nt.nodes.new("ShaderNodeMath")
+        rmul.operation = "MULTIPLY"
+        rmul.use_clamp = True
+        rmul.inputs[1].default_value = rough_mult
+        nt.links.new(sep.outputs["Green"], rmul.inputs[0])
+        nt.links.new(rmul.outputs["Value"], bsdf.inputs["Roughness"])
+    else:
+        nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = ensure_gltf_ao_group()
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    # Normal
+    t_nrm = nt.nodes.new("ShaderNodeTexImage")
+    t_nrm.image = load_image(f"T_{prefix}_Normal.png", is_data=True)
+    nt.links.new(mapping.outputs["Vector"], t_nrm.inputs["Vector"])
+    nrm_node = nt.nodes.new("ShaderNodeNormalMap")
+    nrm_node.inputs["Strength"].default_value = normal_strength
+    nt.links.new(t_nrm.outputs["Color"], nrm_node.inputs["Color"])
+    nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
+
+    return mat
+
+
+def build_glass_material(name: str):
+    """Dark weathered broken architectural glass."""
+    mat = bpy.data.materials.new(name)
+    mat.blend_method = "BLEND" if hasattr(mat, "blend_method") else "HASHED"
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.14, 0.18, 0.17, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.22
+    bsdf.inputs["Metallic"].default_value = 0.08
+    bsdf.inputs["Alpha"].default_value = 0.42
+    return mat
+
+
+def build_dark_interior_material(name: str):
+    """Deep dusty shadowed building interior concrete."""
+    return build_pbr_material(name, "Concrete_Wall", uv_scale=0.35, normal_strength=0.65, tint=(0.30, 0.30, 0.29), rough_mult=1.15)
+
+
+def build_water_placeholder_material(name: str):
+    """Placeholder water material replaced with planar-mirror shader in Three.js."""
+    mat = bpy.data.materials.new(name)
+    mat.use_backface_culling = True
+    nt = mat.node_tree
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    bsdf.inputs["Base Color"].default_value = (0.06, 0.08, 0.07, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.06
+    bsdf.inputs["Metallic"].default_value = 0.0
+    return mat
+
+
+def box_uv_bmesh(bm: bmesh.types.BMesh, scale: float = 0.25) -> None:
+    """Clean metric tri-planar box UVs per face loop."""
+    uv_layer = bm.loops.layers.uv.verify()
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in face.loops:
+            co = loop.vert.co
+            if az >= ax and az >= ay:
+                loop[uv_layer].uv = (co.x * scale, co.y * scale)
+            elif ax >= ay:
+                loop[uv_layer].uv = (co.y * scale, co.z * scale)
+            else:
+                loop[uv_layer].uv = (co.x * scale, co.z * scale)
+
+
+def apply_height_weathering_vcol(bm: bmesh.types.BMesh, z_damp_top: float = 2.6,
+                                 base_z: float = 0.0) -> None:
+    """Bake subtle vertical moss/damp plinth gradient & underside darkening into vertex colors."""
+    col_layer = bm.loops.layers.color.verify()
+    # Ensure layer is named 'Col'
+    if col_layer.name != "Col":
+        bm.loops.layers.color.remove(col_layer)
+        col_layer = bm.loops.layers.color.new("Col")
+    for face in bm.faces:
+        nz = face.normal.z
+        # Underside soffits darken cleanly for contact contrast
+        under = 0.68 if nz < -0.5 else (0.94 if nz > 0.5 else 0.88)
+        for loop in face.loops:
+            co = loop.vert.co
+            h = max(0.0, co.z - base_z)
+            # Bottom 2.6m gets subtle damp greenish-dark plinth tint
+            damp = max(0.0, 1.0 - h / max(z_damp_top, 0.1)) ** 1.4
+            noise_v = 0.5 + 0.5 * math.sin(co.x * 1.13 + co.y * 0.87) * math.cos(co.z * 0.72)
+            damp_eff = damp * (0.65 + 0.35 * noise_v)
+            r = under * (1.0 - 0.34 * damp_eff)
+            g = under * (1.0 - 0.20 * damp_eff)
+            b = under * (1.0 - 0.38 * damp_eff)
+            loop[col_layer] = (max(0.18, r), max(0.20, g), max(0.16, b), 1.0)
+
+
+def finalize_bmesh_object(name: str, bm: bmesh.types.BMesh, materials: list, col,
+                          uv_scale: float = 0.22, smooth_angle_deg: float = 34.0,
+                          weather_vcol: bool = True, base_z: float = 0.0):
+    """Clean, UV, normalize, and link a bmesh object with zero degenerate faces."""
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
+    bmesh.ops.dissolve_degenerate(bm, dist=1e-4, edges=bm.edges)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    box_uv_bmesh(bm, scale=uv_scale)
+    if weather_vcol:
+        apply_height_weathering_vcol(bm, base_z=base_z)
+
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+
+    for m in materials:
+        mesh.materials.append(m)
+
+    # Set smooth shading on curved edges and sharp on hard architectural angles
+    rad = math.radians(smooth_angle_deg)
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    # Mark sharp edges using bmesh if needed, or smooth_by_angle equivalent via edge sharp attribute
+    bm_s = bmesh.new()
+    bm_s.from_mesh(mesh)
+    bm_s.edges.ensure_lookup_table()
+    for e in bm_s.edges:
+        if len(e.link_faces) == 2:
+            e.smooth = e.calc_face_angle(0.0) < rad
+        else:
+            e.smooth = False
+    bm_s.to_mesh(mesh)
+    bm_s.free()
+
+    ob = bpy.data.objects.new(name, mesh)
+    col.objects.link(ob)
+    return ob
+
+
+def add_box(bm: bmesh.types.BMesh, center: Vector, size: Vector, mat_idx: int = 0,
+            rot: Euler | None = None, jitter: float = 0.0, rng: random.Random | None = None):
+    """Create a box with optional rotation and broken-vertex jitter."""
+    mat = Matrix.Translation(center)
+    if rot is not None:
+        mat = mat @ rot.to_matrix().to_4x4()
+    mat = mat @ Matrix.Diagonal((size.x, size.y, size.z, 1.0))
+    res = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
+    verts = res["verts"]
+    if jitter > 0.0 and rng is not None:
+        for v in verts:
+            v.co.x += rng.uniform(-jitter, jitter)
+            v.co.y += rng.uniform(-jitter, jitter)
+            v.co.z += rng.uniform(-jitter * 0.6, jitter * 0.6)
+    vset = set(verts)
+    for f in bm.faces:
+        if all(v in vset for v in f.verts):
+            f.material_index = mat_idx
+    return verts
+
+
+def add_jagged_slab(bm: bmesh.types.BMesh, x0: float, x1: float, y0: float, y1: float,
+                    z0: float, z1: float, break_side: str, rng: random.Random,
+                    mat_top: int = 0, mat_broken: int = 1, segs: int = 10, amp: float = 0.65):
+    """Build a concrete floor/deck slab with one realistically fractured jagged edge."""
+    # Construct polygon footprint in XY with jagged edge along break_side ('+x', '-x', '+y', '-y')
+    pts = []
+    if break_side == "-y":
+        pts.append((x0, y1))
+        pts.append((x1, y1))
+        for i in range(segs + 1):
+            t = i / segs
+            px = x1 + (x0 - x1) * t
+            edge_w = math.sin(t * math.pi)
+            py = y0 + rng.uniform(-amp, amp) * (0.35 + 0.65 * edge_w)
+            pts.append((px, py))
+    elif break_side == "+x":
+        pts.append((x0, y0))
+        for i in range(segs + 1):
+            t = i / segs
+            py = y0 + (y1 - y0) * t
+            px = x1 + rng.uniform(-amp, amp) * (0.35 + 0.65 * math.sin(t * math.pi))
+            pts.append((px, py))
+        pts.append((x0, y1))
+    elif break_side == "-x":
+        pts.append((x1, y1))
+        for i in range(segs + 1):
+            t = i / segs
+            py = y1 + (y0 - y1) * t
+            px = x0 + rng.uniform(-amp, amp) * (0.35 + 0.65 * math.sin(t * math.pi))
+            pts.append((px, py))
+        pts.append((x1, y0))
+    else:  # '+y'
+        pts.append((x1, y0))
+        pts.append((x0, y0))
+        for i in range(segs + 1):
+            t = i / segs
+            px = x0 + (x1 - x0) * t
+            py = y1 + rng.uniform(-amp, amp) * (0.35 + 0.65 * math.sin(t * math.pi))
+            pts.append((px, py))
+
+    # Guarantee counter-clockwise XY winding so top/bottom/side normals are 100% outward manifold
+    area2 = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
+    if area2 < 0:
+        pts.reverse()
+
+    # Build top & bottom rings and side quads
+    bot_v = [bm.verts.new((px, py, z0)) for px, py in pts]
+    top_v = [bm.verts.new((px, py, z1)) for px, py in pts]
+    n = len(pts)
+
+    f_top = bm.faces.new(top_v)
+    f_top.material_index = mat_top
+    f_bot = bm.faces.new(list(reversed(bot_v)))
+    f_bot.material_index = mat_top
+
+    broken_pts = []
+    for i in range(n):
+        j = (i + 1) % n
+        qf = bm.faces.new((bot_v[i], bot_v[j], top_v[j], top_v[i]))
+        p0, p1 = pts[i], pts[j]
+        # Detect jagged fracture side by proximity to break_side boundary
+        if break_side == "-y":
+            is_jagged = max(p0[1], p1[1]) < y0 + amp * 1.15
+        elif break_side == "+y":
+            is_jagged = min(p0[1], p1[1]) > y1 - amp * 1.15
+        elif break_side == "+x":
+            is_jagged = min(p0[0], p1[0]) > x1 - amp * 1.15
+        else:
+            is_jagged = max(p0[0], p1[0]) < x0 + amp * 1.15
+        qf.material_index = mat_broken if is_jagged else mat_top
+        if is_jagged:
+            mid = (bot_v[i].co + top_v[i].co) * 0.5
+            broken_pts.append(mid.copy())
+
+    bmesh.ops.triangulate(bm, faces=[f_top, f_bot])
+    return broken_pts
+
+
+def add_bent_rebar(bm: bmesh.types.BMesh, origin: Vector, direction: Vector, length: float,
+                   radius: float, rng: random.Random, mat_idx: int = 2, droop: float = 0.45):
+    """Add a realistic curved, bent rusted reinforcing steel rod (multi-segment tube)."""
+    segs = 6
+    sides = 5
+    d = direction.normalized()
+    # Embed rebar root 0.32m inside parent concrete so it never detaches/floats
+    root = origin - d * 0.32
+    pts = [root]
+    lateral = Vector((rng.uniform(-0.25, 0.25), rng.uniform(-0.25, 0.25), 0.0))
+    for i in range(segs + 1):
+        t = i / segs
+        bend_z = -droop * (t ** 1.8) * length
+        p = origin + d * (t * length) + lateral * (t * t * length * 0.4) + Vector((0, 0, bend_z))
+        if 2 <= i <= segs - 1:
+            p.x += rng.uniform(-0.04, 0.04)
+            p.y += rng.uniform(-0.04, 0.04)
+        pts.append(p)
+
+    n_pts = len(pts)
+    rings = []
+    for i, p in enumerate(pts):
+        tang = (pts[min(i + 1, n_pts - 1)] - pts[max(i - 1, 0)]).normalized()
+        ref = Vector((0, 0, 1)) if abs(tang.z) < 0.9 else Vector((1, 0, 0))
+        u = tang.cross(ref).normalized()
+        v = tang.cross(u).normalized()
+        ring = []
+        for s in range(sides):
+            th = (s / sides) * 2.0 * math.pi
+            ring.append(bm.verts.new(p + (u * math.cos(th) + v * math.sin(th)) * radius))
+        rings.append(ring)
+
+    for i in range(n_pts - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        for s in range(sides):
+            sn = (s + 1) % sides
+            f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            f.material_index = mat_idx
+    # Cap both ends so mesh is clean & manifold
+    f_start = bm.faces.new(list(reversed(rings[0])))
+    f_end = bm.faces.new(rings[-1])
+    f_start.material_index = mat_idx
+    f_end.material_index = mat_idx
+
+
+def add_cylinder_tube(bm: bmesh.types.BMesh, p0: Vector, p1: Vector, r0: float, r1: float,
+                      sides: int = 8, mat_idx: int = 0):
+    """Closed tapered cylinder between p0 and p1."""
+    axis = p1 - p0
+    if axis.length < 1e-5:
+        return
+    tang = axis.normalized()
+    ref = Vector((0, 0, 1)) if abs(tang.z) < 0.9 else Vector((1, 0, 0))
+    u = tang.cross(ref).normalized()
+    v = tang.cross(u).normalized()
+    ring0, ring1 = [], []
+    for s in range(sides):
+        th = (s / sides) * 2.0 * math.pi
+        d = u * math.cos(th) + v * math.sin(th)
+        ring0.append(bm.verts.new(p0 + d * r0))
+        ring1.append(bm.verts.new(p1 + d * r1))
+    for s in range(sides):
+        sn = (s + 1) % sides
+        f = bm.faces.new((ring0[s], ring0[sn], ring1[sn], ring1[s]))
+        f.material_index = mat_idx
+    f0 = bm.faces.new(list(reversed(ring0)))
+    f1 = bm.faces.new(ring1)
+    f0.material_index = mat_idx
+    f1.material_index = mat_idx
+
+
+def add_broken_window_bay(bm: bmesh.types.BMesh, center: Vector, width: float, height: float,
+                          facing: str, rng: random.Random, mat_rust: int, mat_glass: int):
+    """Add recessed twisted metal window frame mullions and jagged residual glass shards."""
+    # facing: '+x', '-x', '-y', '+y' determines frame plane orientation
+    frame_t = 0.055
+    frame_d = 0.09
+    if facing in ("+x", "-x"):
+        # Frame lies in YZ plane
+        add_box(bm, center + Vector((0, 0, height * 0.5 - frame_t * 0.5)), Vector((frame_d, width, frame_t)), mat_rust)
+        add_box(bm, center + Vector((0, 0, -height * 0.5 + frame_t * 0.5)), Vector((frame_d, width, frame_t)), mat_rust)
+        add_box(bm, center + Vector((0, -width * 0.5 + frame_t * 0.5, 0)), Vector((frame_d, frame_t, height)), mat_rust)
+        add_box(bm, center + Vector((0, width * 0.5 - frame_t * 0.5, 0)), Vector((frame_d, frame_t, height)), mat_rust)
+        # Central vertical mullion (sometimes bent/broken)
+        if rng.random() > 0.25:
+            bend = Euler((rng.uniform(-0.08, 0.08), rng.uniform(-0.08, 0.08), 0))
+            mull_h = height * rng.uniform(0.55, 1.0)
+            add_box(bm, center + Vector((0, 0, (height - mull_h) * 0.5)), Vector((frame_d * 0.8, 0.045, mull_h)), mat_rust, rot=bend)
+        # Transom bar
+        if rng.random() > 0.35:
+            add_box(bm, center + Vector((0, 0, height * 0.18)), Vector((frame_d * 0.7, width * 0.96, 0.04)), mat_rust)
+        # Jagged corner glass shards (never full clean windows)
+        for corner in (-1, 1):
+            if rng.random() < 0.55:
+                sw = width * rng.uniform(0.18, 0.42)
+                sh = height * rng.uniform(0.22, 0.52)
+                y_corner = center.y + corner * (width * 0.5 - frame_t)
+                z_corner = center.z + (height * 0.5 - frame_t) if rng.random() > 0.45 else center.z - (height * 0.5 - frame_t)
+                z_dir = -1.0 if z_corner > center.z else 1.0
+                v0 = bm.verts.new((center.x, y_corner, z_corner))
+                v1 = bm.verts.new((center.x, y_corner - corner * sw, z_corner))
+                v2 = bm.verts.new((center.x, y_corner - corner * sw * 0.45, z_corner + z_dir * sh * 0.55))
+                v3 = bm.verts.new((center.x, y_corner, z_corner + z_dir * sh))
+                fg = bm.faces.new((v0, v1, v2, v3))
+                fg.material_index = mat_glass
+                bmesh.ops.triangulate(bm, faces=[fg])
+    else:
+        # Frame lies in XZ plane
+        add_box(bm, center + Vector((0, 0, height * 0.5 - frame_t * 0.5)), Vector((width, frame_d, frame_t)), mat_rust)
+        add_box(bm, center + Vector((0, 0, -height * 0.5 + frame_t * 0.5)), Vector((width, frame_d, frame_t)), mat_rust)
+        add_box(bm, center + Vector((-width * 0.5 + frame_t * 0.5, 0, 0)), Vector((frame_t, frame_d, height)), mat_rust)
+        add_box(bm, center + Vector((width * 0.5 - frame_t * 0.5, 0, 0)), Vector((frame_t, frame_d, height)), mat_rust)
+        if rng.random() > 0.25:
+            bend = Euler((rng.uniform(-0.07, 0.07), rng.uniform(-0.07, 0.07), 0))
+            mull_h = height * rng.uniform(0.55, 1.0)
+            add_box(bm, center + Vector((0, 0, (height - mull_h) * 0.5)), Vector((0.045, frame_d * 0.8, mull_h)), mat_rust, rot=bend)
+        for corner in (-1, 1):
+            if rng.random() < 0.50:
+                sw = width * rng.uniform(0.18, 0.40)
+                sh = height * rng.uniform(0.22, 0.52)
+                x_corner = center.x + corner * (width * 0.5 - frame_t)
+                z_corner = center.z + (height * 0.5 - frame_t) if rng.random() > 0.45 else center.z - (height * 0.5 - frame_t)
+                z_dir = -1.0 if z_corner > center.z else 1.0
+                v0 = bm.verts.new((x_corner, center.y, z_corner))
+                v1 = bm.verts.new((x_corner - corner * sw, center.y, z_corner))
+                v2 = bm.verts.new((x_corner - corner * sw * 0.42, center.y, z_corner + z_dir * sh * 0.55))
+                v3 = bm.verts.new((x_corner, center.y, z_corner + z_dir * sh))
+                fg = bm.faces.new((v0, v1, v2, v3))
+                fg.material_index = mat_glass
+                bmesh.ops.triangulate(bm, faces=[fg])
+
+
+def build_west_office(mats: dict, col) -> None:
+    """5-story modernist abandoned concrete office on the left side of the avenue."""
+    rng = random.Random(1001)
+    bm = bmesh.new()
+    # Material slots: 0=ConcreteWall, 1=Broken, 2=Rust, 3=MossPlinth, 4=Interior, 5=Glass
+    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["interior"], mats["glass"]]
+
+    x0, x1 = -23.2, -10.0  # +x face (+10.0 side) faces the street!
+    y0, y1 = -14.8, 4.4    # -y face faces camera!
+    floor_h = [4.1, 3.65, 3.65, 3.65, 3.65]
+    z_levels = [0.25]
+    for h in floor_h:
+        z_levels.append(z_levels[-1] + h)
+    top_z = z_levels[-1]
+
+    # Grounded mossy concrete plinth cleanly seated below terrain and stepping above it (no coplanar z-fight)
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, -0.45)), Vector((x1 - x0 + 0.52, y1 - y0 + 0.52, 1.85)), mat_idx=3)
+
+    nx_bays, ny_bays = 3, 5
+    xs = [x0 + (x1 - x0) * i / nx_bays for i in range(nx_bays + 1)]
+    ys = [y0 + (y1 - y0) * j / ny_bays for j in range(ny_bays + 1)]
+
+    # Build floor slabs (inset 0.04m inside facade plane -> zero coplanar z-fighting!), columns, spandrels & deep windows
+    for fl in range(len(floor_h)):
+        zb = z_levels[fl]
+        zt = z_levels[fl + 1]
+        fh = zt - zb
+        slab_t = 0.30
+        spandrel_h = 0.86 if fl > 0 else 0.42
+        col_h = fh - 0.03  # tiny 15mm step avoids coplanar top/bottom column overlap across floors
+
+        if fl == 4:
+            add_box(bm, Vector(((x0 + x1) * 0.5, (ys[2] + y1 - 0.04) * 0.5, zb + slab_t * 0.5)),
+                    Vector((x1 - x0 - 0.08, y1 - ys[2] - 0.04, slab_t)), mat_idx=0)
+            bpts = add_jagged_slab(bm, x0 + 0.04, x1 - 0.8, y0 + 1.8, ys[2] + 0.08, zb, zb + slab_t, "-y", rng, 0, 1, segs=9, amp=0.85)
+            for bp in bpts:
+                if rng.random() < 0.72:
+                    add_bent_rebar(bm, bp, Vector((rng.uniform(-0.15, 0.2), -1.0, 0.0)),
+                                   rng.uniform(0.85, 1.95), 0.024, rng, mat_idx=2, droop=0.52)
+        else:
+            add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, zb + slab_t * 0.5)),
+                    Vector((x1 - x0 - 0.12, y1 - y0 - 0.12, slab_t)), mat_idx=0)
+
+        # Interior dark core wall (inset clear of floor slabs -> zero z-fighting)
+        add_box(bm, Vector((x1 - 3.6, (y0 + y1) * 0.5, zb + slab_t + (fh - slab_t) * 0.5)), Vector((0.35, y1 - y0 - 2.6, fh - slab_t - 0.06)), mat_idx=4)
+        add_box(bm, Vector(((x0 + x1) * 0.5, y0 + 3.6, zb + slab_t + (fh - slab_t) * 0.5)), Vector((x1 - x0 - 2.6, 0.35, fh - slab_t - 0.06)), mat_idx=4)
+        for jy in (1, 3):
+            add_box(bm, Vector((x1 - 2.0, ys[jy], zb + slab_t + (fh - slab_t) * 0.5)), Vector((2.8, 0.22, fh - slab_t - 0.06)), mat_idx=4)
+
+        # Street-facing (+X) structural facade
+        for j in range(ny_bays + 1):
+            if fl == 4 and j == 0:
+                stump_h = 1.45
+                add_box(bm, Vector((x1 - 0.12, ys[j], zb + stump_h * 0.5)), Vector((0.62, 0.62, stump_h)), mat_idx=1)
+                for _ in range(4):
+                    off = Vector((rng.uniform(-0.16, 0.16), rng.uniform(-0.16, 0.16), stump_h))
+                    add_bent_rebar(bm, Vector((x1 - 0.12, ys[j], zb)) + off, Vector((0.18, -0.25, 1.0)),
+                                   rng.uniform(0.9, 1.5), 0.025, rng, mat_idx=2, droop=0.32)
+                continue
+            col_mat = 3 if fl == 0 else 0
+            add_box(bm, Vector((x1 - 0.12, ys[j], zb + fh * 0.5)), Vector((0.66, 0.58, col_h)), mat_idx=col_mat)
+
+        for j in range(ny_bays):
+            if fl == 4 and j == 0:
+                continue
+            yc = 0.5 * (ys[j] + ys[j + 1])
+            bw = (ys[j + 1] - ys[j]) - 0.64
+            if fl > 0:
+                add_box(bm, Vector((x1 - 0.38, yc, zb + slab_t + spandrel_h * 0.5 + 0.02)), Vector((0.30, bw, spandrel_h)), mat_idx=0)
+            add_box(bm, Vector((x1 - 0.28, yc, zt - 0.23)), Vector((0.50, bw, 0.42)), mat_idx=0)
+            add_box(bm, Vector((x1 + 0.18, yc, zt - 0.12)), Vector((0.42, bw + 0.18, 0.14)), mat_idx=0)
+            win_b = zb + slab_t + (spandrel_h + 0.04 if fl > 0 else 0.04)
+            win_t = zt - 0.46
+            if fl > 0:
+                add_box(bm, Vector((x1 - 0.24, yc, win_b + 0.04)), Vector((0.46, bw - 0.02, 0.09)), mat_idx=0)
+            add_broken_window_bay(bm, Vector((x1 - 0.46, yc, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "+x", rng, 2, 5)
+
+        # Camera-facing (-Y) facade
+        for i in range(nx_bays + 1):
+            if fl == 4 and i >= nx_bays - 1:
+                continue
+            if i == nx_bays:  # Corner column already built on +X run!
+                continue
+            col_mat = 3 if fl == 0 else 0
+            add_box(bm, Vector((xs[i], y0 + 0.12, zb + fh * 0.5)), Vector((0.58, 0.66, col_h)), mat_idx=col_mat)
+
+        for i in range(nx_bays):
+            if fl == 4 and i >= nx_bays - 1:
+                continue
+            xc = 0.5 * (xs[i] + xs[i + 1])
+            bw = (xs[i + 1] - xs[i]) - 0.64
+            if fl > 0:
+                add_box(bm, Vector((xc, y0 + 0.38, zb + slab_t + spandrel_h * 0.5 + 0.02)), Vector((bw, 0.30, spandrel_h)), mat_idx=0)
+            add_box(bm, Vector((xc, y0 + 0.28, zt - 0.23)), Vector((bw, 0.50, 0.42)), mat_idx=0)
+            add_box(bm, Vector((xc, y0 - 0.18, zt - 0.12)), Vector((bw + 0.18, 0.40, 0.14)), mat_idx=0)
+            win_b = zb + slab_t + (spandrel_h + 0.04 if fl > 0 else 0.04)
+            win_t = zt - 0.46
+            add_broken_window_bay(bm, Vector((xc, y0 + 0.46, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "-y", rng, 2, 5)
+
+        # Rear (+Y) and Outer (-X) closing walls offset clear of corner columns
+        add_box(bm, Vector(((x0 + x1) * 0.5 - 0.04, y1 - 0.24, zb + fh * 0.5)), Vector((x1 - x0 - 0.85, 0.42, col_h)), mat_idx=3 if fl == 0 else 0)
+        add_box(bm, Vector((x0 + 0.24, (y0 + y1) * 0.5 + 0.04, zb + fh * 0.5)), Vector((0.42, y1 - y0 - 0.85, col_h)), mat_idx=3 if fl == 0 else 0)
+
+    # Partial roof slab + parapets + rooftop elevator core & corroded HVAC box
+    roof_bpts = add_jagged_slab(bm, x0, x1, y0 + 4.4, y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=11, amp=0.95)
+    for bp in roof_bpts:
+        if rng.random() < 0.78:
+            add_bent_rebar(bm, bp, Vector((rng.uniform(-0.15, 0.25), -1.0, 0.05)),
+                           rng.uniform(0.9, 2.2), 0.025, rng, mat_idx=2, droop=0.58)
+    # Parapets along intact edges
+    add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.20, top_z + 0.80)), Vector((x1 - x0, 0.36, 0.96)), mat_idx=0)
+    add_box(bm, Vector((x0 + 0.20, (y0 + 4.4 + y1) * 0.5, top_z + 0.80)), Vector((0.36, y1 - y0 - 4.4, 0.96)), mat_idx=0)
+    add_box(bm, Vector((x1 - 0.20, (ys[2] + y1) * 0.5, top_z + 0.80)), Vector((0.36, y1 - ys[2], 0.96)), mat_idx=0)
+    # Rooftop elevator bulkhead & rusted HVAC chiller
+    add_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 1.85)), Vector((4.6, 5.2, 3.1)), mat_idx=0)
+    add_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 3.45)), Vector((5.0, 5.6, 0.24)), mat_idx=0)
+    add_box(bm, Vector((x1 - 3.6, y1 - 4.0, top_z + 1.05)), Vector((2.6, 2.0, 1.45)), mat_idx=2)
+    add_box(bm, Vector((x1 - 3.6, y1 - 6.6, top_z + 0.85)), Vector((1.8, 1.6, 1.05)), mat_idx=2)
+
+    finalize_bmesh_object("Bldg_WestOffice", bm, mat_list, col, uv_scale=0.22, base_z=0.25)
+
+
+def build_east_collapse(mats: dict, col) -> None:
+    """4-story collapsed corner commercial building on the right side of the avenue."""
+    rng = random.Random(2002)
+    bm = bmesh.new()
+    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["interior"], mats["glass"]]
+
+    x0, x1 = 10.0, 23.8    # -x face faces the street!
+    y0, y1 = -16.0, 2.2    # -y faces camera!
+    floor_h = [4.4, 3.6, 3.6, 3.6]
+    z_levels = [0.22]
+    for h in floor_h:
+        z_levels.append(z_levels[-1] + h)
+    top_z = z_levels[-1]
+
+    # Grounded mossy plinth cleanly extending well below terrain and above sidewalk
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, -0.45)), Vector((x1 - x0 + 0.52, y1 - y0 + 0.52, 1.85)), mat_idx=3)
+
+    nx_bays, ny_bays = 3, 4
+    xs = [x0 + (x1 - x0) * i / nx_bays for i in range(nx_bays + 1)]
+    ys = [y0 + (y1 - y0) * j / ny_bays for j in range(ny_bays + 1)]
+
+    collapse_y_cut = [ys[1] - 0.5, ys[1] + 1.4, ys[2] + 0.6, ys[2] + 2.2]
+    collapse_x_cut = [xs[0] + 1.0, xs[1] - 0.4, xs[1] + 1.2, xs[1] + 2.6]
+
+    for fl in range(len(floor_h)):
+        zb = z_levels[fl]
+        zt = z_levels[fl + 1]
+        fh = zt - zb
+        slab_t = 0.30
+        col_h = fh - 0.03
+        cy = collapse_y_cut[fl]
+        cx = collapse_x_cut[fl]
+
+        # Rear intact slab portion inset clear of outer facade walls
+        bpts_y = add_jagged_slab(bm, x0 + 0.08, x1 - 0.08, cy, y1 - 0.08, zb, zb + slab_t, "-y", rng, 0, 1, segs=10, amp=0.75)
+        for bp in bpts_y:
+            if rng.random() < 0.72:
+                add_bent_rebar(bm, bp, Vector((-0.25, -1.0, -0.05)), rng.uniform(0.9, 2.3), 0.025, rng, mat_idx=2, droop=0.58)
+
+        # East intact side wing offset cleanly by 0.02m in Z where it meets rear slab
+        bpts_x = add_jagged_slab(bm, cx, x1 - 0.12, y0 + 0.08, cy + 0.2, zb + 0.02, zb + slab_t + 0.02, "-x", rng, 0, 1, segs=8, amp=0.70)
+        for bp in bpts_x:
+            if rng.random() < 0.75:
+                add_bent_rebar(bm, bp, Vector((-1.0, -0.20, -0.05)), rng.uniform(0.95, 2.15), 0.025, rng, mat_idx=2, droop=0.55)
+
+        # Interior core walls inset clear of floor slabs
+        add_box(bm, Vector((xs[2], (cy + y1 - 0.5) * 0.5, zb + slab_t + (fh - slab_t) * 0.5)), Vector((0.32, max(0.5, y1 - cy - 0.6), fh - slab_t - 0.08)), mat_idx=4)
+        add_box(bm, Vector(((cx + x1 - 0.5) * 0.5, ys[2], zb + slab_t + (fh - slab_t) * 0.5)), Vector((max(0.5, x1 - cx - 0.6), 0.30, fh - slab_t - 0.08)), mat_idx=4)
+
+        for j in range(ny_bays + 1):
+            if ys[j] < cy - 0.3:
+                if fl == 0 and j == 1:
+                    add_box(bm, Vector((x0 + 0.25, ys[j], zb + 1.3)), Vector((0.64, 0.64, 2.6)), mat_idx=1)
+                    for _ in range(4):
+                        add_bent_rebar(bm, Vector((x0 + 0.25 + rng.uniform(-0.14, 0.14), ys[j] + rng.uniform(-0.14, 0.14), zb + 2.55)),
+                                       Vector((-0.3, -0.2, 1.0)), rng.uniform(0.8, 1.4), 0.024, rng, mat_idx=2, droop=0.35)
+                continue
+            add_box(bm, Vector((x0 + 0.25, ys[j], zb + fh * 0.5)), Vector((0.64, 0.60, col_h)), mat_idx=3 if fl == 0 else 0)
+
+        for j in range(ny_bays):
+            if ys[j] < cy - 0.2:
+                continue
+            yc = 0.5 * (ys[j] + ys[j + 1])
+            bw = (ys[j + 1] - ys[j]) - 0.66
+            if fl > 0:
+                add_box(bm, Vector((x0 + 0.42, yc, zb + slab_t + 0.44)), Vector((0.30, bw, 0.82)), mat_idx=0)
+            add_box(bm, Vector((x0 + 0.32, yc, zt - 0.24)), Vector((0.50, bw, 0.42)), mat_idx=0)
+            add_box(bm, Vector((x0 - 0.14, yc, zt - 0.11)), Vector((0.38, bw + 0.16, 0.14)), mat_idx=0)
+            win_b = zb + slab_t + (0.88 if fl > 0 else 0.04)
+            win_t = zt - 0.46
+            add_broken_window_bay(bm, Vector((x0 + 0.50, yc, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "-x", rng, 2, 5)
+
+        for i in range(nx_bays + 1):
+            if xs[i] < cx - 0.2:
+                continue
+            add_box(bm, Vector((xs[i], y0 + 0.22, zb + fh * 0.5)), Vector((0.60, 0.64, col_h)), mat_idx=3 if fl == 0 else 0)
+        for i in range(nx_bays):
+            if xs[i] < cx - 0.2:
+                continue
+            xc = 0.5 * (xs[i] + xs[i + 1])
+            bw = (xs[i + 1] - xs[i]) - 0.66
+            if fl > 0:
+                add_box(bm, Vector((xc, y0 + 0.42, zb + slab_t + 0.44)), Vector((bw, 0.30, 0.82)), mat_idx=0)
+            add_box(bm, Vector((xc, y0 + 0.32, zt - 0.24)), Vector((bw, 0.50, 0.42)), mat_idx=0)
+            win_b = zb + slab_t + (0.88 if fl > 0 else 0.04)
+            win_t = zt - 0.46
+            add_broken_window_bay(bm, Vector((xc, y0 + 0.50, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "-y", rng, 2, 5)
+
+        add_box(bm, Vector((x1 - 0.24, (y0 + y1) * 0.5, zb + fh * 0.5)), Vector((0.42, y1 - y0 - 0.85, col_h)), mat_idx=3 if fl == 0 else 0)
+        add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.24, zb + fh * 0.5)), Vector((x1 - x0 - 0.85, 0.42, col_h)), mat_idx=3 if fl == 0 else 0)
+
+    # Partial broken roof & parapet on surviving north/east wing
+    add_jagged_slab(bm, xs[1] + 1.2, x1, ys[2] + 1.0, y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=9, amp=0.8)
+    add_box(bm, Vector(((xs[1] + 1.2 + x1) * 0.5, y1 - 0.20, top_z + 0.78)), Vector((x1 - xs[1] - 1.2, 0.36, 0.92)), mat_idx=0)
+    add_box(bm, Vector((x1 - 0.20, (ys[2] + 1.0 + y1) * 0.5, top_z + 0.78)), Vector((0.36, y1 - ys[2] - 1.0, 0.92)), mat_idx=0)
+
+    # Dramatic tilted fallen concrete floor slab resting on the corner rubble talus!
+    tilt_slab = bmesh.new()
+    add_jagged_slab(tilt_slab, -2.6, 2.6, -2.2, 2.2, -0.15, 0.15, "-x", rng, 0, 1, segs=8, amp=0.45)
+    m_tilt = Matrix.Translation(Vector((9.6, -9.8, 2.25))) @ Euler((0.24, -0.46, 0.18)).to_matrix().to_4x4()
+    bmesh.ops.transform(tilt_slab, matrix=m_tilt, verts=tilt_slab.verts)
+    # Copy tilted slab geometry into main bm
+    vmap = {v: bm.verts.new(v.co) for v in tilt_slab.verts}
+    for f in tilt_slab.faces:
+        nf = bm.faces.new([vmap[v] for v in f.verts])
+        nf.material_index = f.material_index
+    tilt_slab.free()
+
+    # Protruding bent steel I-beams & large broken concrete chunks in the collapse rubble cone
+    for _ in range(5):
+        bx = rng.uniform(7.6, 12.2)
+        by = rng.uniform(-13.4, -6.2)
+        bz = ground_height(bx, by) + rng.uniform(0.15, 0.75)
+        add_box(bm, Vector((bx, by, bz)), Vector((rng.uniform(2.2, 4.4), 0.18, 0.22)), mat_idx=2,
+                rot=Euler((rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.uniform(0, math.pi))))
+
+    for _ in range(38):
+        bx = rng.uniform(6.4, 13.8)
+        by = rng.uniform(-14.6, -4.4)
+        bz = ground_height(bx, by)
+        sz = Vector((rng.uniform(0.35, 1.35), rng.uniform(0.30, 1.15), rng.uniform(0.22, 0.72)))
+        add_box(bm, Vector((bx, by, bz + sz.z * 0.26)), sz, mat_idx=1 if rng.random() < 0.65 else 3,
+                rot=Euler((rng.uniform(-0.4, 0.4), rng.uniform(-0.4, 0.4), rng.uniform(0, math.pi))),
+                jitter=0.06, rng=rng)
+
+    finalize_bmesh_object("Bldg_EastCollapse", bm, mat_list, col, uv_scale=0.22, base_z=0.22)
+
+
+def build_snapped_overpass(mats: dict, col) -> None:
+    """Hero snapped elevated concrete highway viaduct crossing the avenue at y=+14.0."""
+    rng = random.Random(3003)
+    bm = bmesh.new()
+    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["asphalt"]]
+
+    deck_z = 7.45
+    deck_w = 9.4   # Y width
+    y_center = 14.2
+    y_min = y_center - deck_w * 0.5
+    y_max = y_center + deck_w * 0.5
+
+    # Twin heavy chamfered piers on left (x=-9.4) and right (x=+9.4) + outer abutment piers
+    for px in (-20.5, -9.4, 9.4, 20.5):
+        for py in (y_center - 2.35, y_center + 2.35):
+            gz = ground_height(px, py)
+            # Mossy foundation footing embedded 1.4m deep
+            add_box(bm, Vector((px, py, gz - 0.15)), Vector((2.2, 2.2, 2.3)), mat_idx=3)
+            # Chamfered octagonal-like shaft (1.35m diameter)
+            add_cylinder_tube(bm, Vector((px, py, gz + 0.6)), Vector((px, py, deck_z - 1.75)), 0.74, 0.68, sides=8, mat_idx=0)
+        # Heavy hammerhead pier cap connecting the twin columns
+        add_box(bm, Vector((px, y_center, deck_z - 1.42)), Vector((1.75, deck_w - 0.9, 0.92)), mat_idx=0)
+        # Flared haunch underside brackets
+        add_box(bm, Vector((px, y_center - 3.6, deck_z - 1.65)), Vector((1.55, 1.5, 0.48)), mat_idx=0, rot=Euler((0.26, 0, 0)))
+        add_box(bm, Vector((px, y_center + 3.6, deck_z - 1.65)), Vector((1.55, 1.5, 0.48)), mat_idx=0, rot=Euler((-0.26, 0, 0)))
+
+    # Left intact cantilevered box-girder span: x from -27.0 to -3.6 (snapped ragged at +X!)
+    def build_span_segment(xa: float, xb: float, break_side: str):
+        # Upper road deck slab (jagged break on break_side)
+        bpts = add_jagged_slab(bm, xa, xb, y_min, y_max, deck_z - 0.36, deck_z, break_side, rng, 0, 1, segs=12, amp=0.95)
+        # Asphalt road surface ribbon embedded cleanly into top slab (no floating gap!)
+        add_jagged_slab(bm, xa + 0.05, xb - 0.05, y_min + 0.65, y_max - 0.65, deck_z - 0.04, deck_z + 0.06, break_side, rng, 4, 1, segs=10, amp=0.75)
+        # Structural box-girder spine underneath overlapping cleanly by 0.04m into deck soffit
+        x_spine_b = xb - 0.45 if break_side == "+x" else xb - 0.05
+        x_spine_a = xa + 0.45 if break_side == "-x" else xa + 0.05
+        add_jagged_slab(bm, x_spine_a, x_spine_b, y_center - 2.95, y_center + 2.95, deck_z - 1.18, deck_z - 0.32,
+                        break_side, rng, 0, 1, segs=8, amp=0.75)
+        # Transverse underside ribs every 3.2m
+        n_ribs = max(2, int(abs(xb - xa) / 3.2))
+        for k in range(1, n_ribs):
+            rx = xa + (xb - xa) * k / n_ribs
+            add_box(bm, Vector((rx, y_center, deck_z - 0.72)), Vector((0.34, deck_w - 0.6, 0.56)), mat_idx=0)
+        # Concrete Jersey barriers along both edges seated cleanly into deck slab
+        bx_a = xa + 0.08 if break_side == "+x" else xa + 0.75
+        bx_b = xb - 0.75 if break_side == "+x" else xb - 0.08
+        for y_bar in (y_min + 0.32, y_max - 0.32):
+            add_box(bm, Vector(((bx_a + bx_b) * 0.5, y_bar, deck_z + 0.42)), Vector((bx_b - bx_a, 0.42, 0.96)), mat_idx=0)
+            add_cylinder_tube(bm, Vector((bx_a, y_bar, deck_z + 1.18)), Vector((bx_b, y_bar, deck_z + 1.18)), 0.045, 0.045, 6, 2)
+            n_p = max(2, int((bx_b - bx_a) / 2.6))
+            for k in range(n_p + 1):
+                px_p = bx_a + (bx_b - bx_a) * k / n_p
+                add_box(bm, Vector((px_p, y_bar, deck_z + 1.04)), Vector((0.08, 0.08, 0.44)), mat_idx=2)
+
+        # Dense drooping bent rusted rebar curtains embedded directly inside the broken deck slab!
+        dir_x = 1.0 if break_side == "+x" else -1.0
+        for bp in bpts:
+            for _ in range(2):
+                off_z = rng.uniform(-0.12, 0.08)
+                add_bent_rebar(bm, bp + Vector((0, rng.uniform(-0.16, 0.16), off_z)),
+                               Vector((dir_x, rng.uniform(-0.16, 0.16), -0.15)),
+                               rng.uniform(1.3, 3.0), 0.028, rng, mat_idx=2, droop=0.66)
+
+    build_span_segment(-27.0, -3.4, "+x")
+    build_span_segment(4.2, 27.0, "-x")
+
+    # Collapsed central deck section tilted diagonally into rubble behind the overpass gap!
+    fall_bm = bmesh.new()
+    add_jagged_slab(fall_bm, -4.4, 4.4, -3.8, 3.8, -0.45, 0.0, "-x", rng, 0, 1, segs=9, amp=0.6)
+    add_jagged_slab(fall_bm, -4.0, 4.0, -3.1, 3.1, 0.01, 0.07, "-x", rng, 4, 1, segs=8, amp=0.5)
+    # Broken concrete barrier still clinging to one side of the fallen span
+    add_box(fall_bm, Vector((0.4, -3.45, 0.42)), Vector((6.8, 0.40, 0.85)), mat_idx=0)
+    # Rebar protruding from high broken end
+    for k in range(8):
+        ry = -3.0 + k * 0.85
+        add_bent_rebar(fall_bm, Vector((4.2, ry, -0.18)), Vector((1.0, rng.uniform(-0.15, 0.15), 0.15)),
+                       rng.uniform(1.1, 2.2), 0.026, rng, mat_idx=2, droop=0.42)
+    m_fall = Matrix.Translation(Vector((1.2, 16.4, 2.55))) @ Euler((-0.34, -0.42, 0.22)).to_matrix().to_4x4()
+    bmesh.ops.transform(fall_bm, matrix=m_fall, verts=fall_bm.verts)
+    vmap = {v: bm.verts.new(v.co) for v in fall_bm.verts}
+    for f in fall_bm.faces:
+        nf = bm.faces.new([vmap[v] for v in f.verts])
+        nf.material_index = f.material_index
+    fall_bm.free()
+
+    # Large concrete rubble chunks beneath the snapped viaduct
+    for _ in range(34):
+        rx = rng.uniform(-6.2, 7.2)
+        ry = rng.uniform(11.0, 21.5)
+        rz = ground_height(rx, ry)
+        sz = Vector((rng.uniform(0.4, 1.5), rng.uniform(0.35, 1.3), rng.uniform(0.25, 0.78)))
+        add_box(bm, Vector((rx, ry, rz + sz.z * 0.22)), sz, mat_idx=1 if rng.random() < 0.6 else 3,
+                rot=Euler((rng.uniform(-0.35, 0.35), rng.uniform(-0.35, 0.35), rng.uniform(0, math.pi))),
+                jitter=0.06, rng=rng)
+
+    finalize_bmesh_object("Struct_Overpass", bm, mat_list, col, uv_scale=0.20, base_z=0.0)
+
+
+def build_background_tower(name: str, x0: float, x1: float, y0: float, y1: float,
+                           floors: int, floor_h: float, seed: int, mats: dict, col,
+                           shear_corner: str = "front_right") -> None:
+    """Weathered mid/far modernist ruined high-rise with deep structural bays, fins & broken roof."""
+    rng = random.Random(seed)
+    bm = bmesh.new()
+    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["interior"]]
+
+    gz_base = ground_height((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+    z0 = gz_base - 0.1
+    top_z = z0 + floors * floor_h
+
+    # Grounded plinth seated solidly below terrain and stepping clearly above
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, z0 - 0.65)), Vector((x1 - x0 + 0.55, y1 - y0 + 0.55, 2.25)), mat_idx=3)
+
+    # Interior dark concrete shadow core recessed cleanly inside slabs/walls
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, z0 + 0.40 + (floors - 1) * floor_h * 0.5)),
+            Vector((x1 - x0 - 3.0, y1 - y0 - 3.0, (floors - 1) * floor_h - 0.2)), mat_idx=4)
+
+    nx = max(3, int((x1 - x0) / 3.6))
+    ny = max(3, int((y1 - y0) / 3.8))
+    xs = [x0 + (x1 - x0) * i / nx for i in range(nx + 1)]
+    ys = [y0 + (y1 - y0) * j / ny for j in range(ny + 1)]
+
+    for fl in range(floors):
+        zb = z0 + fl * floor_h
+        zt = zb + floor_h
+        col_h = floor_h - 0.04
+        is_top_damage = fl >= floors - 2
+
+        # Floor slab inset 0.12m inside outer wall lines -> zero z-fighting!
+        if is_top_damage and shear_corner == "front_right":
+            bpts = add_jagged_slab(bm, x0 + 0.12, x1 - 3.6 * (fl - floors + 3), y0 + 2.2 * (fl - floors + 3), y1 - 0.12,
+                                   zb, zb + 0.30, "-y", rng, 0, 1, segs=8, amp=0.75)
+            for bp in bpts[::2]:
+                add_bent_rebar(bm, bp, Vector((0.15, -1.0, 0.0)), rng.uniform(1.0, 2.2), 0.03, rng, mat_idx=2, droop=0.52)
+        elif is_top_damage and shear_corner == "front_left":
+            bpts = add_jagged_slab(bm, x0 + 3.4 * (fl - floors + 3), x1 - 0.12, y0 + 2.0 * (fl - floors + 3), y1 - 0.12,
+                                   zb, zb + 0.30, "-y", rng, 0, 1, segs=8, amp=0.75)
+            for bp in bpts[::2]:
+                add_bent_rebar(bm, bp, Vector((-0.15, -1.0, 0.0)), rng.uniform(1.0, 2.2), 0.03, rng, mat_idx=2, droop=0.52)
+        else:
+            add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, zb + 0.16)), Vector((x1 - x0 - 0.24, y1 - y0 - 0.24, 0.30)), mat_idx=0)
+
+        for i in range(nx + 1):
+            if is_top_damage and shear_corner == "front_right" and i >= nx - (fl - floors + 2):
+                continue
+            if is_top_damage and shear_corner == "front_left" and i <= (fl - floors + 2):
+                continue
+            add_box(bm, Vector((xs[i], y0 + 0.28, zb + floor_h * 0.5)), Vector((0.52, 0.78, col_h)), mat_idx=3 if fl == 0 else 0)
+        for i in range(nx):
+            if is_top_damage and shear_corner == "front_right" and i >= nx - 1 - (fl - floors + 2):
+                continue
+            if is_top_damage and shear_corner == "front_left" and i <= (fl - floors + 2):
+                continue
+            xc = 0.5 * (xs[i] + xs[i + 1])
+            bw = (xs[i + 1] - xs[i]) - 0.58
+            add_box(bm, Vector((xc, y0 + 0.44, zb + 0.68)), Vector((bw, 0.32, 0.88)), mat_idx=0)
+            add_box(bm, Vector((xc, y0 + 0.26, zt - 0.24)), Vector((bw, 0.56, 0.42)), mat_idx=0)
+            if rng.random() > 0.3:
+                add_box(bm, Vector((xc, y0 + 0.55, zb + floor_h * 0.58)), Vector((0.06, 0.08, floor_h - 1.45)), mat_idx=2)
+
+        for sx in (x0 + 0.28, x1 - 0.28):
+            if is_top_damage and shear_corner == "front_right" and sx > x0 + 1.0:
+                continue
+            if is_top_damage and shear_corner == "front_left" and sx < x1 - 1.0:
+                continue
+            for j in range(1, ny):  # skip corner indices 0 and ny to avoid overlapping front/rear corner columns!
+                add_box(bm, Vector((sx, ys[j], zb + floor_h * 0.5)), Vector((0.76, 0.52, col_h)), mat_idx=3 if fl == 0 else 0)
+            for j in range(ny):
+                yc = 0.5 * (ys[j] + ys[j + 1])
+                bw = (ys[j + 1] - ys[j]) - 0.58
+                add_box(bm, Vector((sx + (0.14 if sx < x0 + 1.0 else -0.14), yc, zb + 0.68)), Vector((0.32, bw, 0.88)), mat_idx=0)
+                add_box(bm, Vector((sx, yc, zt - 0.24)), Vector((0.56, bw, 0.42)), mat_idx=0)
+
+        add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.25, zb + floor_h * 0.5)), Vector((x1 - x0 - 0.82, 0.48, col_h)), mat_idx=0)
+
+    # Rooftop shear core / elevator tower giving dramatic stepped skyline!
+    core_x = x0 + (x1 - x0) * (0.30 if shear_corner == "front_right" else 0.70)
+    add_box(bm, Vector((core_x, y1 - 4.2, top_z + 1.8)), Vector((4.8, 4.6, 4.2)), mat_idx=0)
+    add_box(bm, Vector((core_x, y1 - 4.2, top_z + 4.0)), Vector((5.1, 4.9, 0.28)), mat_idx=0)
+
+    finalize_bmesh_object(name, bm, mat_list, col, uv_scale=0.18, base_z=z0)
+
+
+def build_terrain_and_puddle(mats: dict, col) -> None:
+    """Build cracked undulating asphalt road, broken sidewalks/curbs, overgrown earth, and puddle surface."""
+    # 1. High-resolution road & terrain mesh split cleanly by surface material:
+    #    asphalt roadbed (|x| <= 6.55) vs mossy earth & broken sidewalk/rubble mounds outside
+    bm_road = bmesh.new()
+    bm_earth = bmesh.new()
+
+    nx, ny = 92, 136
+    x_min, x_max = -34.0, 34.0
+    y_min, y_max = -30.0, 72.0
+
+    # Create full heightfield grid
+    grid = []
+    for iy in range(ny + 1):
+        v = iy / ny
+        y = y_min + (y_max - y_min) * v
+        row = []
+        for ix in range(nx + 1):
+            u = ix / nx
+            # Concentrate X vertices near road, curbs & puddle (|x| < 12)
+            s = (u - 0.5) * 2.0
+            x = math.copysign(abs(s) ** 1.38, s) * x_max
+            z = ground_height(x, y)
+            row.append((x, y, z))
+        grid.append(row)
+
+    # Populate single unified terrain mesh with 3 material slots: 0=Asphalt, 1=MossyConcrete(sidewalk), 2=MossEarth
+    bm = bmesh.new()
+    mat_list = [mats["asphalt"], mats["moss_conc"], mats["moss_earth"]]
+    verts = [[bm.verts.new(pt) for pt in row] for row in grid]
+
+    for iy in range(ny):
+        for ix in range(nx):
+            v00 = verts[iy][ix]
+            v10 = verts[iy][ix + 1]
+            v11 = verts[iy + 1][ix + 1]
+            v01 = verts[iy + 1][ix]
+            f = bm.faces.new((v00, v10, v11, v01))
+            cx = 0.25 * (v00.co.x + v10.co.x + v11.co.x + v01.co.x)
+            cy = 0.25 * (v00.co.y + v10.co.y + v11.co.y + v01.co.y)
+            ax = abs(cx)
+            # Beyond y > 22, moss/earth overtakes the asphalt road progressively!
+            overgrown = (cy > 21.0 + 3.2 * math.sin(cx * 0.45)) or (ax > 10.6)
+            if overgrown:
+                f.material_index = 2
+            elif ax <= 6.45:
+                # Rubble talus mounds also transition to mossy earth/rubble
+                if ground_height(cx, cy) > 0.42:
+                    f.material_index = 2
+                else:
+                    f.material_index = 0
+            else:
+                f.material_index = 1 if ground_height(cx, cy) < 0.48 else 2
+
+    # Clean planar metric UVs (scale 0.26 -> ~3.8m per tile)
+    uv_layer = bm.loops.layers.uv.verify()
+    for f in bm.faces:
+        for loop in f.loops:
+            loop[uv_layer].uv = (loop.vert.co.x * 0.26, loop.vert.co.y * 0.26)
+
+    # Vertex color encodes subtle AO + puddle rim darkening
+    col_layer = bm.loops.layers.color.new("Col")
+    for f in bm.faces:
+        for loop in f.loops:
+            co = loop.vert.co
+            depth = WATER_LEVEL - co.z
+            # Wet band darkening near puddle water level
+            if depth > -0.14:
+                wet = min(1.0, max(0.0, (depth + 0.14) / 0.22))
+                c = 1.0 - 0.36 * wet
+                loop[col_layer] = (c, c * 0.99, c * 0.96, 1.0)
+            else:
+                # Subtle macro variation so road never looks tiled/uniform
+                var = 0.88 + 0.12 * math.sin(co.x * 0.37 + co.y * 0.23) * math.cos(co.y * 0.41)
+                loop[col_layer] = (var, var, var * 0.98, 1.0)
+
+    # Open terrain heightfield MUST point strictly +Z (Blender up -> Three.js +Y) so road lights accurately
+    # from above and back-face culls cleanly from below for the planar puddle mirror!
+    for f in bm.faces:
+        f.normal_update()
+        if f.normal.z < 0.0:
+            f.normal_flip()
+    mesh = bpy.data.meshes.new("Terrain_Street")
+    bm.to_mesh(mesh)
+    bm.free()
+    for m in mat_list:
+        mesh.materials.append(m)
+    mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    ob_terrain = bpy.data.objects.new("Terrain_Street", mesh)
+    col.objects.link(ob_terrain)
+
+    # 2. Broken raised curbstone blocks along both road edges (with missing gaps & tilted blocks)
+    rng = random.Random(4004)
+    bm_curb = bmesh.new()
+    for side in (-1.0, 1.0):
+        y = -24.0
+        while y < 22.0:
+            seg_len = rng.uniform(1.3, 2.2)
+            # Leave gaps where rubble buried the curb or curb crumbled away
+            if rng.random() > 0.16 and not (side > 0 and -13.0 < y < -5.5):
+                cx = side * 6.38
+                gz = ground_height(cx, y + seg_len * 0.5)
+                rot = Euler((rng.uniform(-0.07, 0.07), rng.uniform(-0.09, 0.09), rng.uniform(-0.05, 0.05)))
+                add_box(bm_curb, Vector((cx, y + seg_len * 0.5, gz + 0.04)), Vector((0.28, seg_len - 0.05, 0.28)),
+                        mat_idx=0, rot=rot, jitter=0.015, rng=rng)
+            y += seg_len + rng.uniform(0.04, 0.18)
+    finalize_bmesh_object("Street_Curbs", bm_curb, [mats["moss_conc"]], col, uv_scale=0.5, base_z=0.0)
+
+    # 3. Planar Puddle Water Mesh embedded smoothly inside both puddle basins
+    bm_w = bmesh.new()
+    wx0, wx1, wy0, wy1 = -5.6, 5.0, -15.6, 0.4
+    wnx, wny = 42, 62
+    wverts = []
+    for iy in range(wny + 1):
+        y = wy0 + (wy1 - wy0) * (iy / wny)
+        row = []
+        for ix in range(wnx + 1):
+            x = wx0 + (wx1 - wx0) * (ix / wnx)
+            row.append(bm_w.verts.new((x, y, WATER_LEVEL)))
+        wverts.append(row)
+
+    for iy in range(wny):
+        for ix in range(wnx):
+            v00, v10, v11, v01 = wverts[iy][ix], wverts[iy][ix + 1], wverts[iy + 1][ix + 1], wverts[iy + 1][ix]
+            # Keep only quads inside submerged basins with tight clearance (zero coplanar terrain z-fight!)
+            min_g = min(ground_height(v.co.x, v.co.y) for v in (v00, v10, v11, v01))
+            if min_g < WATER_LEVEL - 0.008:
+                bm_w.faces.new((v00, v10, v11, v01))
+
+    # Remove unused vertices outside puddle mask
+    loose = [v for v in bm_w.verts if not v.link_faces]
+    bmesh.ops.delete(bm_w, geom=loose, context="VERTS")
+    uv_w = bm_w.loops.layers.uv.verify()
+    for f in bm_w.faces:
+        for loop in f.loops:
+            loop[uv_w].uv = ((loop.vert.co.x - wx0) / (wx1 - wx0), (loop.vert.co.y - wy0) / (wy1 - wy0))
+    # Guarantee every flat water quad normal points strictly +Z (Blender up -> Three.js +Y!)
+    for f in bm_w.faces:
+        f.normal_update()
+        if f.normal.z < 0.0:
+            f.normal_flip()
+
+    wmesh = bpy.data.meshes.new("Water_Puddle")
+    bm_w.to_mesh(wmesh)
+    bm_w.free()
+    wmesh.materials.append(mats["water"])
+    wmesh.polygons.foreach_set("use_smooth", [True] * len(wmesh.polygons))
+    ob_water = bpy.data.objects.new("Water_Puddle", wmesh)
+    col.objects.link(ob_water)
+
+
+def build_street_props(mats: dict, col) -> None:
+    """Fallen & leaning rusted streetlights, twisted guardrails, concrete barriers, rusted wreckage."""
+    rng = random.Random(5005)
+    bm = bmesh.new()
+    mat_list = [mats["rust"], mats["concrete"], mats["broken"], mats["moss_conc"]]
+
+    def add_streetlamp(base_xy: tuple[float, float], yaw: float, tilt_pitch: float, tilt_roll: float, broken_top: bool = False):
+        bx, by = base_xy
+        bz = ground_height(bx, by)
+        lamp_bm = bmesh.new()
+        # Concrete base pedestal
+        add_box(lamp_bm, Vector((0, 0, 0.22)), Vector((0.42, 0.42, 0.65)), mat_idx=3)
+        # Flanged rusted steel base plate
+        add_cylinder_tube(lamp_bm, Vector((0, 0, 0.54)), Vector((0, 0, 0.62)), 0.16, 0.14, 8, 0)
+        # Tapered steel pole (height ~7.2m)
+        pole_h = 5.4 if broken_top else 7.2
+        add_cylinder_tube(lamp_bm, Vector((0, 0, 0.60)), Vector((0, 0, pole_h)), 0.105, 0.062, 8, 0)
+        if not broken_top:
+            # Curved gooseneck arm extending toward road (+X in local space)
+            p_prev = Vector((0, 0, pole_h))
+            arm_pts = [
+                Vector((0.35, 0, pole_h + 0.42)),
+                Vector((0.95, 0, pole_h + 0.68)),
+                Vector((1.65, 0, pole_h + 0.72)),
+                Vector((2.15, 0, pole_h + 0.60)),
+            ]
+            for pt in arm_pts:
+                add_cylinder_tube(lamp_bm, p_prev, pt, 0.055, 0.045, 7, 0)
+                p_prev = pt
+            # Cobra-head rusted luminaire housing (empty shattered lens)
+            add_box(lamp_bm, arm_pts[-1] + Vector((0.26, 0, -0.02)), Vector((0.68, 0.30, 0.16)), mat_idx=0, rot=Euler((0, 0.12, 0)))
+
+        m_lamp = Matrix.Translation(Vector((bx, by, bz))) @ Euler((tilt_pitch, tilt_roll, yaw)).to_matrix().to_4x4()
+        bmesh.ops.transform(lamp_bm, matrix=m_lamp, verts=lamp_bm.verts)
+        vmap = {v: bm.verts.new(v.co) for v in lamp_bm.verts}
+        for f in lamp_bm.faces:
+            nf = bm.faces.new([vmap[v] for v in f.verts])
+            nf.material_index = f.material_index
+        lamp_bm.free()
+
+    # 1. Foreground left fallen streetlight angled cleanly along left sidewalk curb (frames left edge without blocking puddle!)
+    add_streetlamp((-8.0, -17.4), yaw=-0.55, tilt_pitch=0.22, tilt_roll=1.18, broken_top=False)
+    # 2. Midground left leaning streetlight near West Office
+    add_streetlamp((-6.9, -1.8), yaw=0.05, tilt_pitch=-0.12, tilt_roll=0.22, broken_top=False)
+    # 3. Midground right snapped streetlight emerging near rubble
+    add_streetlamp((7.1, 4.8), yaw=math.pi - 0.18, tilt_pitch=0.16, tilt_roll=-0.34, broken_top=False)
+    # 4. Far left crooked broken pole near overpass
+    add_streetlamp((-7.0, 9.6), yaw=0.15, tilt_pitch=-0.20, tilt_roll=0.14, broken_top=True)
+
+    # 5. Twisted rusted W-beam roadside guardrails along sidewalk edges
+    def add_guardrail_run(x_line: float, y_start: float, y_end: float, step: float = 2.4):
+        pts = []
+        y = y_start
+        while y <= y_end + 0.01:
+            bend_x = rng.uniform(-0.22, 0.22)
+            gz = ground_height(x_line + bend_x, y)
+            sag_z = rng.uniform(-0.18, 0.04)
+            pts.append(Vector((x_line + bend_x, y, gz + 0.68 + sag_z)))
+            # Vertical rusted steel I-post driven into ground
+            post_rot = Euler((rng.uniform(-0.22, 0.22), rng.uniform(-0.28, 0.28), rng.uniform(-0.15, 0.15)))
+            add_box(bm, Vector((x_line + bend_x, y, gz + 0.34 + sag_z * 0.5)), Vector((0.09, 0.11, 1.05)), mat_idx=0, rot=post_rot)
+            y += step
+        for i in range(len(pts) - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            mid = (p0 + p1) * 0.5
+            diff = p1 - p0
+            seg_len = diff.length
+            yaw_seg = math.atan2(diff.y, diff.x) - math.pi * 0.5
+            pitch_seg = math.asin(max(-0.99, min(0.99, diff.z / max(seg_len, 1e-4))))
+            # Corrugated W-beam (upper and lower flange rails for crisp shadow profile)
+            rot = Euler((pitch_seg, rng.uniform(-0.12, 0.12), yaw_seg))
+            add_box(bm, mid + Vector((0, 0, 0.08)), Vector((0.07, seg_len + 0.04, 0.14)), mat_idx=0, rot=rot)
+            add_box(bm, mid + Vector((0, 0, -0.08)), Vector((0.07, seg_len + 0.04, 0.14)), mat_idx=0, rot=rot)
+
+    add_guardrail_run(-6.6, -21.5, -13.5)
+    add_guardrail_run(-6.6, -6.2, 7.5)
+    add_guardrail_run(6.6, -21.0, -14.8)
+    add_guardrail_run(6.6, 1.2, 9.2)
+
+    # 6. Weathered jersey roadblock barriers (cracked & shifted near mid-avenue)
+    for bx, by, byaw in [(4.2, -13.8, 0.32), (4.6, -10.8, 0.08), (-4.7, 5.2, -0.26), (-3.8, 8.4, 0.45)]:
+        gz = ground_height(bx, by)
+        rot = Euler((rng.uniform(-0.08, 0.08), rng.uniform(-0.10, 0.10), byaw))
+        # Tapered Jersey barrier base + narrow upper stem
+        add_box(bm, Vector((bx, by, gz + 0.16)), Vector((0.62, 2.35, 0.36)), mat_idx=3, rot=rot, jitter=0.02, rng=rng)
+        add_box(bm, Vector((bx, by, gz + 0.56)), Vector((0.30, 2.30, 0.52)), mat_idx=1, rot=rot, jitter=0.02, rng=rng)
+
+    # 7. Heavily corroded, half-buried rusted metal structural wreckage / twisted sheet-metal frame near right gutter
+    wx, wy = 5.4, -3.6
+    wz = ground_height(wx, wy)
+    for _ in range(9):
+        off = Vector((rng.uniform(-1.2, 1.2), rng.uniform(-1.6, 1.6), rng.uniform(0.05, 0.42)))
+        sz = Vector((rng.uniform(0.35, 1.45), rng.uniform(0.14, 0.75), rng.uniform(0.03, 0.12)))
+        add_box(bm, Vector((wx, wy, wz)) + off, sz, mat_idx=0,
+                rot=Euler((rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6), rng.uniform(0, math.pi))))
+
+    # 8. Scattered fractured concrete chunks along foreground curbs & rubble edges (away from deep puddle)
+    for _ in range(42):
+        rx = rng.choice([rng.uniform(-9.2, -4.6), rng.uniform(4.4, 9.5)])
+        ry = rng.uniform(-22.0, 12.0)
+        rz = ground_height(rx, ry)
+        if rz < WATER_LEVEL + 0.04:
+            continue
+        sz = Vector((rng.uniform(0.18, 0.72), rng.uniform(0.16, 0.62), rng.uniform(0.12, 0.40)))
+        add_box(bm, Vector((rx, ry, rz + sz.z * 0.25)), sz, mat_idx=2 if rng.random() < 0.6 else 3,
+                rot=Euler((rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.uniform(0, math.pi))),
+                jitter=0.04, rng=rng)
+
+    finalize_bmesh_object("Props_Street", bm, mat_list, col, uv_scale=0.65, base_z=0.0)
+
+
+def main() -> None:
+    clear_scene()
+    col_export = get_or_create_collection("Export")
+    col_arch = get_or_create_collection("Architecture", col_export)
+    col_env = get_or_create_collection("Environment", col_export)
+
+    mats = {
+        "concrete": build_pbr_material("M_Concrete_Wall", "Concrete_Wall", uv_scale=1.0, normal_strength=1.15, use_vcol=True),
+        "broken": build_pbr_material("M_Concrete_Broken", "Concrete_Broken", uv_scale=1.8, normal_strength=1.35, use_vcol=True),
+        "moss_conc": build_pbr_material("M_Concrete_Mossy", "Concrete_Mossy", uv_scale=1.0, normal_strength=1.2, use_vcol=True),
+        "rust": build_pbr_material("M_Rust_Metal", "Rust_Metal", uv_scale=1.6, normal_strength=1.25),
+        "asphalt": build_pbr_material("M_Asphalt_Road", "Asphalt_Road", uv_scale=1.0, normal_strength=1.25, use_vcol=True),
+        "moss_earth": build_pbr_material("M_Moss_Earth", "Moss_Earth", uv_scale=1.0, normal_strength=1.15, use_vcol=True),
+        "interior": build_dark_interior_material("M_Interior_Dark"),
+        "glass": build_glass_material("M_Broken_Glass"),
+        "water": build_water_placeholder_material("M_Water_Puddle"),
+    }
+
+    build_terrain_and_puddle(mats, col_env)
+    build_west_office(mats, col_arch)
+    build_east_collapse(mats, col_arch)
+    build_snapped_overpass(mats, col_arch)
+    build_background_tower("Bldg_NorthTowerL", -25.8, -10.4, 24.5, 38.8, floors=8, floor_h=3.45,
+                           seed=6006, mats=mats, col=col_arch, shear_corner="front_right")
+    build_background_tower("Bldg_NorthTowerR", 8.8, 24.4, 30.5, 45.8, floors=9, floor_h=3.55,
+                           seed=7007, mats=mats, col=col_arch, shear_corner="front_left")
+    build_background_tower("Bldg_FarBackdrop", -13.5, 2.5, 53.0, 64.5, floors=5, floor_h=3.40,
+                           seed=8008, mats=mats, col=col_arch, shear_corner="front_right")
+    build_street_props(mats, col_env)
+
+    bpy.ops.file.pack_all()
+    OUT_BLEND.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT_BLEND))
+
+    summary = {"blend": str(OUT_BLEND), "water_level": WATER_LEVEL, "objects": {}}
+    total_tris = 0
+    for ob in bpy.data.objects:
+        if ob.type == "MESH":
+            tris = sum(len(p.vertices) - 2 for p in ob.data.polygons)
+            total_tris += tris
+            summary["objects"][ob.name] = {
+                "tris": tris,
+                "dims": [round(d, 2) for d in ob.dimensions],
+                "materials": [m.name for m in ob.data.materials],
+            }
+    summary["total_tris"] = total_tris
+    OUT_META.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print("@@JSON@@" + json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()
