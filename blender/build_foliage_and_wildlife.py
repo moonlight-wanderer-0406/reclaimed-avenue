@@ -136,6 +136,7 @@ def sweep_branch_tube(bm: bmesh.types.BMesh, pts: list[Vector], radii: list[floa
                       sides: int, mat_idx: int, uv_v_start: float = 0.0, root_flare: bool = False):
     """Sweep a smooth UV-mapped tapered organic branch tube along pts."""
     uv_layer = bm.loops.layers.uv.verify()
+    # Keep a single 'Col' attribute cleanly (zero duplicate COLOR_1 bloat on glTF export!)
     col_layer = bm.loops.layers.color.get("Col") or bm.loops.layers.color.new("Col")
 
     rings = []
@@ -186,6 +187,7 @@ def add_cupped_leaf_sprig(bm: bmesh.types.BMesh, center: Vector, direction: Vect
                           canopy_center: Vector, crown_rad: float):
     """Create a curved 3D cupped multi-quad botanical sprig card (not flat!), with volumetric depth vertex tint."""
     uv_layer = bm.loops.layers.uv.verify()
+    # Keep a single 'Col' attribute cleanly (zero duplicate COLOR_1 bloat on glTF export!)
     col_layer = bm.loops.layers.color.get("Col") or bm.loops.layers.color.new("Col")
 
     fwd = direction.normalized()

@@ -239,20 +239,17 @@ def box_uv_bmesh(bm: bmesh.types.BMesh, scale: float = 0.25) -> None:
 
 def apply_height_weathering_vcol(bm: bmesh.types.BMesh, z_damp_top: float = 2.6,
                                  base_z: float = 0.0) -> None:
-    """Bake subtle vertical moss/damp plinth gradient & underside darkening into vertex colors."""
-    col_layer = bm.loops.layers.color.verify()
-    # Ensure layer is named 'Col'
-    if col_layer.name != "Col":
-        bm.loops.layers.color.remove(col_layer)
-        col_layer = bm.loops.layers.color.new("Col")
+    """Bake subtle vertical moss/damp plinth gradient & underside darkening into a single 'Col' layer."""
+    # Remove any default extra color layers so glTF exports ONLY COLOR_0 (no duplicate COLOR_1 bloat!)
+    for existing in list(bm.loops.layers.color):
+        bm.loops.layers.color.remove(existing)
+    col_layer = bm.loops.layers.color.new("Col")
     for face in bm.faces:
         nz = face.normal.z
-        # Underside soffits darken cleanly for contact contrast
         under = 0.68 if nz < -0.5 else (0.94 if nz > 0.5 else 0.88)
         for loop in face.loops:
             co = loop.vert.co
             h = max(0.0, co.z - base_z)
-            # Bottom 2.6m gets subtle damp greenish-dark plinth tint
             damp = max(0.0, 1.0 - h / max(z_damp_top, 0.1)) ** 1.4
             noise_v = 0.5 + 0.5 * math.sin(co.x * 1.13 + co.y * 0.87) * math.cos(co.z * 0.72)
             damp_eff = damp * (0.65 + 0.35 * noise_v)
@@ -964,32 +961,26 @@ def build_background_tower(name: str, x0: float, x1: float, y0: float, y1: float
 
 
 def build_terrain_and_puddle(mats: dict, col) -> None:
-    """Build cracked undulating asphalt road, broken sidewalks/curbs, overgrown earth, and puddle surface."""
-    # 1. High-resolution road & terrain mesh split cleanly by surface material:
-    #    asphalt roadbed (|x| <= 6.55) vs mossy earth & broken sidewalk/rubble mounds outside
-    bm_road = bmesh.new()
-    bm_earth = bmesh.new()
+    """Build cracked undulating asphalt road with non-uniform distance density, curbs, and depth-baked puddle."""
+    # Non-uniform X and Y spacing: dense near foreground street/puddle (|x|<10, y in [-22, 22]),
+    # sparser in far backdrop — preserves millimeter puddle accuracy while cutting ~50% wasted tris!
+    xs_pos = (
+        [i * 0.42 for i in range(17)]              # 0 .. 6.72m (road & curb, 0.42m pitch!)
+        + [7.5, 8.8, 10.4, 12.6, 16.0, 21.0, 27.0, 34.0]
+    )
+    xs = [-x for x in reversed(xs_pos[1:])] + xs_pos
 
-    nx, ny = 92, 136
-    x_min, x_max = -34.0, 34.0
-    y_min, y_max = -30.0, 72.0
+    ys = (
+        [-30.0, -26.5, -23.5, -21.0, -18.8]
+        + [round(-16.8 + i * 0.58, 3) for i in range(44)]  # -16.8 .. +8.14m (puddle & mid-street, high res!)
+        + [round(9.2 + i * 1.15, 3) for i in range(16)]    # +9.2 .. +26.45m (overpass & deer clearing)
+        + [29.0, 32.5, 36.5, 41.0, 46.5, 53.0, 61.0, 72.0] # far backdrop
+    )
+    nx = len(xs) - 1
+    ny = len(ys) - 1
 
-    # Create full heightfield grid
-    grid = []
-    for iy in range(ny + 1):
-        v = iy / ny
-        y = y_min + (y_max - y_min) * v
-        row = []
-        for ix in range(nx + 1):
-            u = ix / nx
-            # Concentrate X vertices near road, curbs & puddle (|x| < 12)
-            s = (u - 0.5) * 2.0
-            x = math.copysign(abs(s) ** 1.38, s) * x_max
-            z = ground_height(x, y)
-            row.append((x, y, z))
-        grid.append(row)
+    grid = [[(x, y, ground_height(x, y)) for x in xs] for y in ys]
 
-    # Populate single unified terrain mesh with 3 material slots: 0=Asphalt, 1=MossyConcrete(sidewalk), 2=MossEarth
     bm = bmesh.new()
     mat_list = [mats["asphalt"], mats["moss_conc"], mats["moss_earth"]]
     verts = [[bm.verts.new(pt) for pt in row] for row in grid]
@@ -1004,38 +995,31 @@ def build_terrain_and_puddle(mats: dict, col) -> None:
             cx = 0.25 * (v00.co.x + v10.co.x + v11.co.x + v01.co.x)
             cy = 0.25 * (v00.co.y + v10.co.y + v11.co.y + v01.co.y)
             ax = abs(cx)
-            # Beyond y > 22, moss/earth overtakes the asphalt road progressively!
             overgrown = (cy > 21.0 + 3.2 * math.sin(cx * 0.45)) or (ax > 10.6)
             if overgrown:
                 f.material_index = 2
             elif ax <= 6.45:
-                # Rubble talus mounds also transition to mossy earth/rubble
-                if ground_height(cx, cy) > 0.42:
-                    f.material_index = 2
-                else:
-                    f.material_index = 0
+                f.material_index = 2 if ground_height(cx, cy) > 0.42 else 0
             else:
                 f.material_index = 1 if ground_height(cx, cy) < 0.48 else 2
 
-    # Clean planar metric UVs (scale 0.26 -> ~3.8m per tile)
     uv_layer = bm.loops.layers.uv.verify()
     for f in bm.faces:
         for loop in f.loops:
             loop[uv_layer].uv = (loop.vert.co.x * 0.26, loop.vert.co.y * 0.26)
 
-    # Vertex color encodes subtle AO + puddle rim darkening
+    for existing in list(bm.loops.layers.color):
+        bm.loops.layers.color.remove(existing)
     col_layer = bm.loops.layers.color.new("Col")
     for f in bm.faces:
         for loop in f.loops:
             co = loop.vert.co
             depth = WATER_LEVEL - co.z
-            # Wet band darkening near puddle water level
             if depth > -0.14:
                 wet = min(1.0, max(0.0, (depth + 0.14) / 0.22))
                 c = 1.0 - 0.36 * wet
                 loop[col_layer] = (c, c * 0.99, c * 0.96, 1.0)
             else:
-                # Subtle macro variation so road never looks tiled/uniform
                 var = 0.88 + 0.12 * math.sin(co.x * 0.37 + co.y * 0.23) * math.cos(co.y * 0.41)
                 loop[col_layer] = (var, var, var * 0.98, 1.0)
 
@@ -1092,13 +1076,17 @@ def build_terrain_and_puddle(mats: dict, col) -> None:
             if min_g < WATER_LEVEL - 0.008:
                 bm_w.faces.new((v00, v10, v11, v01))
 
-    # Remove unused vertices outside puddle mask
+    # Remove unused vertices outside puddle mask and bake EXACT water depth directly into UV.x!
+    # Single source of truth: water.js reads interpolated vDepth directly (ZERO duplicated trig per fragment!)
     loose = [v for v in bm_w.verts if not v.link_faces]
     bmesh.ops.delete(bm_w, geom=loose, context="VERTS")
     uv_w = bm_w.loops.layers.uv.verify()
     for f in bm_w.faces:
         for loop in f.loops:
-            loop[uv_w].uv = ((loop.vert.co.x - wx0) / (wx1 - wx0), (loop.vert.co.y - wy0) / (wy1 - wy0))
+            co = loop.vert.co
+            exact_depth = max(0.0, WATER_LEVEL - ground_height(co.x, co.y))
+            # Store exact depth (meters) in uv.x, normalized basin progress in uv.y
+            loop[uv_w].uv = (exact_depth, (co.y - wy0) / (wy1 - wy0))
     # Guarantee every flat water quad normal points strictly +Z (Blender up -> Three.js +Y!)
     for f in bm_w.faces:
         f.normal_update()

@@ -42,6 +42,8 @@ const PRESETS = {
   },
 };
 
+const PRESET_KEYS = { '1': 'street', '2': 'puddle', '3': 'overpass', '4': 'rooftop', r: 'street', R: 'street' };
+
 const filming = document.documentElement.hasAttribute('data-film')
   || new URLSearchParams(location.search).has('film');
 
@@ -62,11 +64,10 @@ function parseGlbBytes(loader, bytes) {
   return new Promise((resolve, reject) => loader.parse(buf, '', resolve, reject));
 }
 
-function sunDirectionFromElevation(elevDeg) {
-  // Warm low golden sun raking diagonally from upper-left-back across the collapsed right facade & street!
+function writeSunDirection(elevDeg, outVec) {
   const elev = MathUtils.degToRad(elevDeg);
   const azim = MathUtils.degToRad(-114);
-  return new Vector3(
+  return outVec.set(
     Math.cos(elev) * Math.cos(azim),
     Math.sin(elev),
     Math.cos(elev) * Math.sin(azim)
@@ -89,7 +90,7 @@ async function start() {
   renderer.shadowMap.needsUpdate = true;
 
   const scene = new Scene();
-  const fog = new FogExp2(0x6d746e, 0.0112);
+  const fog = new FogExp2(0x6d746e, 0.0086);
   scene.fog = fog;
 
   const camera = new PerspectiveCamera(PRESETS.street.fov, 1, 0.12, 260);
@@ -107,11 +108,18 @@ async function start() {
   controls.minPolarAngle = 0.16;
   controls.maxPolarAngle = Math.PI * 0.54;
 
-  // Shared live shader uniforms across sky, puddle, foliage, grass & dust
+  // Scratch allocations reused across atmosphere & keyboard ticks (zero hot-loop GC)
+  const scratchSunDir = writeSunDirection(18, new Vector3());
+  const scratchSunCol = new Color();
+  const scratchFogCol = new Color();
+  const scratchFwd = new Vector3();
+  const scratchRight = new Vector3();
+  const worldUp = new Vector3(0, 1, 0);
+
   const sharedUniforms = {
     uTime: { value: 0 },
     uWind: { value: 1.0 },
-    uSunDir: { value: sunDirectionFromElevation(15) },
+    uSunDir: { value: scratchSunDir.clone() },
     uSunColor: { value: new Vector3(1.0, 0.80, 0.56) },
   };
 
@@ -123,8 +131,8 @@ async function start() {
   const pmrem = new PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   let envRT = null;
+  let pmremDirty = true;
 
-  // Coherent Warm Sun + Cool Sky Hemisphere Fill + Warm Bounced Street Fill
   const sunLight = new DirectionalLight(0xffcb8c, 3.85);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
@@ -141,19 +149,16 @@ async function start() {
   const hemiFill = new HemisphereLight(0x7d9ec0, 0x35372b, 0.82);
   scene.add(sky, sunLight, sunLight.target, hemiFill);
 
-  // Load Blender-authored GLBs (bundled offline as binary Uint8Arrays by esbuild)
   const gltfLoader = new GLTFLoader();
   const [archGltf, organicGltf] = await Promise.all([
     parseGlbBytes(gltfLoader, archGlbBytes),
     parseGlbBytes(gltfLoader, organicGlbBytes),
   ]);
 
-  // Upgrade architecture PBR materials (puddle wetness rim, glass, shadows, crisp anisotropy)
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   upgradeArchitectureMaterials(archGltf.scene, sharedUniforms, maxAniso);
   scene.add(archGltf.scene);
 
-  // Linear HDR Planar Mirror Reflection Target for the murky street puddle (compact & crisp 60 FPS!)
   const mirrorRT = new WebGLRenderTarget(480, 270, { type: HalfFloatType });
   const mirrorCamera = new PerspectiveCamera();
   const mirrorAim = new Vector3();
@@ -167,13 +172,9 @@ async function start() {
     waterMesh.renderOrder = 2;
   }
 
-  // Build GPU-instanced ecosystem (trees, hanging vines, ferns, 7800 grass tufts, gravel, fallen leaves, dust)
   const eco = buildEcosystem(organicGltf, scene, sharedUniforms);
-
-  // Build animated soaring/perched birds & wild deer in sunlit mid-far grove
   const wildlife = buildWildlife(organicGltf, scene, sharedUniforms);
 
-  // Restrained Cinema Post-Processing (4x MSAA + subtle high-threshold specular bloom + ACES output)
   const composerRT = new WebGLRenderTarget(1280, 720, { samples: 4 });
   const composer = new EffectComposer(renderer, composerRT);
   const renderPass = new RenderPass(scene, camera);
@@ -183,9 +184,19 @@ async function start() {
   composer.addPass(bloomPass);
   composer.addPass(outputPass);
 
-  // Synchronize sun elevation, sky/IBL environment, shadows, fog, and water tint from one source
   let lastSunDeg = -1;
-  function updateAtmosphere(forcePMREM = false) {
+  let lastEnvIntensity = 0.72;
+
+  function flushPMREM() {
+    if (!pmremDirty) return;
+    pmremDirty = false;
+    if (envRT) envRT.dispose();
+    envRT = pmrem.fromScene(skyDomeScene, 0.04, 0.1, 260);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = lastEnvIntensity;
+  }
+
+  function updateAtmosphere(immediatePMREM = false) {
     const elevDeg = sunSlider.valueAsNumber;
     const fogScale = fogSlider.valueAsNumber;
     const windVal = windSlider.valueAsNumber;
@@ -194,34 +205,33 @@ async function start() {
     fogOut.value = fogScale < 0.75 ? '清澈' : (fogScale > 1.35 ? '浓雾' : '中度');
     windOut.value = `${windVal.toFixed(1)}×`;
 
-    const sunDir = sunDirectionFromElevation(elevDeg);
-    sharedUniforms.uSunDir.value.copy(sunDir);
+    writeSunDirection(elevDeg, scratchSunDir);
+    sharedUniforms.uSunDir.value.copy(scratchSunDir);
     sharedUniforms.uWind.value = windVal;
-    sky.material.uniforms.uSunDir.value.copy(sunDir);
+    sky.material.uniforms.uSunDir.value.copy(scratchSunDir);
     sky.material.uniforms.uHaze.value = fogScale;
-    skyForIBL.material.uniforms.uSunDir.value.copy(sunDir);
+    skyForIBL.material.uniforms.uSunDir.value.copy(scratchSunDir);
     skyForIBL.material.uniforms.uHaze.value = fogScale;
 
-    // Color temperature shifts smoothly from crisp afternoon to warm hazy dusk as sun lowers
     const golden = 1.0 - MathUtils.smoothstep(elevDeg, 7, 26);
-    const sunCol = new Color().setRGB(
+    scratchSunCol.setRGB(
       1.0,
       MathUtils.lerp(0.89, 0.68, golden),
       MathUtils.lerp(0.74, 0.42, golden),
       LinearSRGBColorSpace
     );
-    sunLight.color.copy(sunCol);
+    sunLight.color.copy(scratchSunCol);
     sunLight.intensity = MathUtils.lerp(4.1, 3.15, golden);
-    sunLight.position.copy(sunDir).multiplyScalar(56).add(sunLight.target.position);
+    sunLight.position.copy(scratchSunDir).multiplyScalar(56).add(sunLight.target.position);
     renderer.shadowMap.needsUpdate = true;
 
-    const fogCol = new Color().setRGB(
+    scratchFogCol.setRGB(
       MathUtils.lerp(0.36, 0.50, golden),
       MathUtils.lerp(0.41, 0.43, golden),
       MathUtils.lerp(0.44, 0.35, golden),
       SRGBColorSpace
     );
-    fog.color.copy(fogCol);
+    fog.color.copy(scratchFogCol);
     fog.density = 0.0086 * fogScale;
 
     hemiFill.color.setRGB(
@@ -232,22 +242,20 @@ async function start() {
     );
     hemiFill.intensity = MathUtils.lerp(0.86, 0.68, golden);
 
-    sharedUniforms.uSunColor.value.set(sunCol.r, sunCol.g, sunCol.b);
-    puddleMat.uniforms.uSunDir.value.copy(sunDir);
-    puddleMat.uniforms.uSunColor.value.set(sunCol.r, sunCol.g, sunCol.b);
-    puddleMat.uniforms.uFogColor.value.set(fogCol.r, fogCol.g, fogCol.b);
+    sharedUniforms.uSunColor.value.set(scratchSunCol.r, scratchSunCol.g, scratchSunCol.b);
+    puddleMat.uniforms.uSunDir.value.copy(scratchSunDir);
+    puddleMat.uniforms.uSunColor.value.set(scratchSunCol.r, scratchSunCol.g, scratchSunCol.b);
+    puddleMat.uniforms.uFogColor.value.set(scratchFogCol.r, scratchFogCol.g, scratchFogCol.b);
     puddleMat.uniforms.uFogDensity.value = fog.density;
+    lastEnvIntensity = MathUtils.lerp(0.76, 0.64, golden);
 
-    if (forcePMREM || Math.abs(elevDeg - lastSunDeg) >= 1) {
+    if (Math.abs(elevDeg - lastSunDeg) >= 1) {
       lastSunDeg = elevDeg;
-      if (envRT) envRT.dispose();
-      envRT = pmrem.fromScene(skyDomeScene, 0.04, 0.1, 260);
-      scene.environment = envRT.texture;
-      scene.environmentIntensity = MathUtils.lerp(0.76, 0.64, golden);
+      pmremDirty = true;
     }
+    if (immediatePMREM) flushPMREM();
   }
 
-  // Smooth camera preset transitions & guided tour state
   let transition = null;
   let touring = false;
   let tourTime = 0;
@@ -278,7 +286,7 @@ async function start() {
 
     transition = {
       t: 0,
-      dur: 1.25,
+      dur: 1.2,
       fromPos: camera.position.clone(),
       toPos: preset.pos.clone(),
       fromTarget: controls.target.clone(),
@@ -289,28 +297,22 @@ async function start() {
   }
 
   function placeTourCamera(tSec) {
-    // 18-second smooth cinematic tour: Establishing street -> Low puddle skim -> Overpass rise -> Rooftop reveal
     const s = ((tSec % 18) + 18) % 18;
     const smooth = (u) => u * u * (3 - 2 * u);
-    const lerpVec = (a, b, u) => camera.position.lerpVectors(a, b, smooth(u));
-    const lerpTgt = (a, b, u) => controls.target.lerpVectors(a, b, smooth(u));
-
-    if (s < 5.5) {
-      const u = s / 5.5;
-      lerpVec(PRESETS.street.pos, PRESETS.puddle.pos, u);
-      lerpTgt(PRESETS.street.target, PRESETS.puddle.target, u);
-    } else if (s < 11.5) {
-      const u = (s - 5.5) / 6.0;
-      lerpVec(PRESETS.puddle.pos, PRESETS.overpass.pos, u);
-      lerpTgt(PRESETS.puddle.target, PRESETS.overpass.target, u);
-    } else if (s < 15.5) {
-      const u = (s - 11.5) / 4.0;
-      lerpVec(PRESETS.overpass.pos, PRESETS.rooftop.pos, u);
-      lerpTgt(PRESETS.overpass.target, PRESETS.rooftop.target, u);
-    } else {
-      const u = (s - 15.5) / 2.5;
-      lerpVec(PRESETS.rooftop.pos, PRESETS.street.pos, u);
-      lerpTgt(PRESETS.rooftop.target, PRESETS.street.target, u);
+    const segments = [
+      [0, 5.5, PRESETS.street, PRESETS.puddle],
+      [5.5, 11.5, PRESETS.puddle, PRESETS.overpass],
+      [11.5, 15.5, PRESETS.overpass, PRESETS.rooftop],
+      [15.5, 18.0, PRESETS.rooftop, PRESETS.street],
+    ];
+    for (const [a, b, fromP, toP] of segments) {
+      if (s > b) continue;
+      const u = smooth((s - a) / (b - a));
+      camera.position.lerpVectors(fromP.pos, toP.pos, u);
+      controls.target.lerpVectors(fromP.target, toP.target, u);
+      camera.fov = MathUtils.lerp(fromP.fov, toP.fov, u);
+      camera.updateProjectionMatrix();
+      break;
     }
     camera.lookAt(controls.target);
   }
@@ -340,13 +342,13 @@ async function start() {
   let frameCounter = 0;
 
   function renderFrame(timeSec, forceShadow = false) {
+    flushPMREM();
     sharedUniforms.uTime.value = timeSec;
     sky.material.uniforms.uTime.value = timeSec;
     puddleMat.uniforms.uTime.value = timeSec;
     puddleMat.uniforms.uWind.value = sharedUniforms.uWind.value;
     wildlife.update(timeSec);
 
-    // Refresh soft shadows every 3rd frame (20Hz shadow sway -> huge FPS win while foliage shadows stay smoothly alive!)
     if (forceShadow || (frameCounter % 3 === 0)) {
       renderer.shadowMap.needsUpdate = true;
     }
@@ -355,7 +357,6 @@ async function start() {
     sky.position.copy(camera.position);
     camera.updateMatrixWorld();
 
-    // Planar mirror reflection pass across WATER_LEVEL (Terrain_Street is FrontSide -> unobstructed mirror!)
     if (waterMesh) {
       mirrorCamera.copy(camera, false);
       mirrorCamera.position.y = 2 * WATER_LEVEL - camera.position.y;
@@ -391,7 +392,6 @@ async function start() {
     composer.render();
   }
 
-  // Event listeners
   for (const btn of viewsNav.querySelectorAll('button[data-view]')) {
     btn.addEventListener('click', () => jumpToPreset(btn.dataset.view, false));
   }
@@ -416,24 +416,68 @@ async function start() {
     setActivePresetButton('');
   });
 
-  canvas.addEventListener('keydown', (e) => {
+  // Camera-relative keyboard navigation + 1-4/R preset hotkeys
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    const presetKey = PRESET_KEYS[e.key];
+    if (presetKey) {
+      e.preventDefault();
+      jumpToPreset(presetKey, false);
+      return;
+    }
     const move = {
-      ArrowLeft: [-0.8, 0], ArrowRight: [0.8, 0],
-      ArrowUp: [0, -0.8], ArrowDown: [0, 0.8],
+      ArrowLeft: [-1.0, 0], ArrowRight: [1.0, 0],
+      ArrowUp: [0, 1.0], ArrowDown: [0, -1.0],
     }[e.key];
-    if (!move || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!move) return;
     e.preventDefault();
     transition = null;
     touring = false;
-    camera.position.x += move[0];
-    camera.position.z += move[1];
+    camera.getWorldDirection(scratchFwd);
+    scratchFwd.y = 0;
+    if (scratchFwd.lengthSq() > 1e-4) scratchFwd.normalize();
+    scratchRight.crossVectors(scratchFwd, worldUp).normalize();
+    const dx = scratchRight.x * move[0] + scratchFwd.x * move[1];
+    const dz = scratchRight.z * move[0] + scratchFwd.z * move[1];
+    camera.position.x += dx;
+    camera.position.z += dz;
+    controls.target.x += dx;
+    controls.target.z += dz;
     clampCameraToWorld(camera.position);
     controls.update();
   });
 
-  window.addEventListener('resize', resize);
+  // Graceful WebGL context recovery & lifecycle resource disposal
+  let contextLost = false;
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    renderer.setAnimationLoop(null);
+    statusEl.textContent = 'WebGL 渲染上下文已暂停，等待显卡恢复…';
+    statusEl.hidden = false;
+  });
 
-  // Expose deterministic QA/capture hook (`?film` or programmatic preset inspection)
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    statusEl.hidden = true;
+    pmremDirty = true;
+    updateAtmosphere(true);
+    if (!filming) renderer.setAnimationLoop(tick);
+  });
+
+  window.addEventListener('resize', resize);
+  window.addEventListener('pagehide', () => {
+    renderer.setAnimationLoop(null);
+    if (envRT) envRT.dispose();
+    mirrorRT.dispose();
+    composerRT.dispose();
+    composer.dispose();
+    pmrem.dispose();
+    controls.dispose();
+    renderer.dispose();
+  });
+
   window.__reclaimedScene = {
     setPreset: (name, t = 2.0) => {
       jumpToPreset(name, true);
@@ -460,6 +504,7 @@ async function start() {
       triangles: scenePassStats.triangles,
       geometries: renderer.info.memory.geometries,
       textures: renderer.info.memory.textures,
+      programs: renderer.info.programs ? renderer.info.programs.length : 0,
     }),
   };
 
@@ -470,12 +515,14 @@ async function start() {
   document.documentElement.dataset.ready = 'true';
 
   if (filming) {
+    // Deterministic frame rendering strictly from absolute film timestamp (force shadow update every seek!)
     window.addEventListener('hf-seek', (ev) => {
       const t = ev.detail.time || 0;
       placeTourCamera(t);
-      renderFrame(t + 1.5);
+      renderFrame(t + 1.5, true);
     });
-    renderFrame(2.0);
+    placeTourCamera(0);
+    renderFrame(1.5, true);
     return;
   }
 
@@ -486,7 +533,8 @@ async function start() {
   let prevMs;
   let simTime = 2.0;
 
-  renderer.setAnimationLoop((nowMs) => {
+  function tick(nowMs) {
+    if (contextLost) return;
     const dt = prevMs === undefined ? 0 : Math.min((nowMs - prevMs) / 1000, 0.06);
     prevMs = nowMs;
     simTime += dt * (reducedMotion.matches ? 0.25 : 1.0);
@@ -508,8 +556,10 @@ async function start() {
       clampCameraToWorld(camera.position);
     }
 
-    renderFrame(simTime);
-  });
+    renderFrame(simTime, false);
+  }
+
+  renderer.setAnimationLoop(tick);
 }
 
 start().catch((err) => {

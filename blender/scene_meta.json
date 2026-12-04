@@ -120,11 +120,11 @@
       ]
     },
     "Terrain_Street": {
-      "tris": 25024,
+      "tris": 6912,
       "dims": [
         68.0,
         102.0,
-        2.0
+        1.97
       ],
       "materials": [
         "M_Asphalt_Road",
@@ -144,5 +144,5 @@
       ]
     }
   },
-  "total_tris": 58940
+  "total_tris": 40828
 }
