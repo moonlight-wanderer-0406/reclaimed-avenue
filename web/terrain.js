@@ -32,9 +32,9 @@ export function groundHeightThree(x, z) {
   const r2 = Math.hypot((x - 2.35) / 1.85, (y + 3.4) / 2.65);
   const basin2 = r2 < 1 ? -0.175 * Math.pow(Math.max(0, 1 - r2 * r2), 1.4) : 0;
 
-  // Foreground right dip
+  // Foreground right dip (kept cleanly above WATER_LEVEL so puddle contours close naturally)
   const r3 = Math.hypot((x - 2.8) / 2.2, (y + 15.2) / 2.4);
-  const dip3 = r3 < 1 ? -0.09 * Math.max(0, 1 - r3 * r3) : 0;
+  const dip3 = r3 < 1 ? -0.035 * Math.max(0, 1 - r3 * r3) : 0;
 
   // Collapsed East building rubble mound
   const rr1 = Math.hypot((x - 9.8) / 5.0, (y + 9.2) / 6.2);
@@ -59,6 +59,7 @@ const BUILDING_BOXES = [
   [9.6, 24.4, -2.6, 16.4, 17.5],    // Bldg_EastCollapse
   [-26.2, -10.0, -39.2, -24.1, 30], // Bldg_NorthTowerL
   [8.4, 24.8, -46.2, -30.1, 35],    // Bldg_NorthTowerR
+  [12.2, 28.4, -26.8, -20.2, 7.5],  // Bldg_EastAnnexWall (seals far-right overpass horizon)
   [-10.0, 8.0, -64.0, -51.6, 26],   // Bldg_FarBackdrop
 ];
 

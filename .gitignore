@@ -1,5 +1,7 @@
 web/node_modules/
 blender/*.blend1
+blender/__pycache__/
 review/browser_qa/
+review/proto_qa/
 review/bench_baseline.json
 review/bench_latest.json
