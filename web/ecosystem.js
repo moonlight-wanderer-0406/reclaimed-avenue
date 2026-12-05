@@ -360,8 +360,8 @@ export async function buildEcosystem(organicGltf, scene, sharedUniforms, texBank
       [9.2, 18.2, 0.72, 4.1, null],
       [4.6, -24.5, 0.84, 1.1, null],
       [-7.2, -27.5, 0.88, 3.2, null],
-      [-13.2, 3.5, 0.62, 0.5, 19.3],   // West Office rooftop
-      [15.8, 2.5, 0.58, 2.8, 15.4],    // East Collapse broken roof
+      [-11.8, 6.2, 0.58, 0.8, 19.28],  // West Office rooftop (clear of HVAC & elevator core, near street parapet)
+      [21.6, 3.3, 0.56, 2.8, 15.72],   // East Collapse surviving NE roof slab (clear of chiller & bulkhead!)
       [-11.5, -14.2, 0.54, 1.9, 7.45], // Left overpass deck
       [12.2, -13.8, 0.56, 4.2, 7.45],  // Right overpass deck
     ]],

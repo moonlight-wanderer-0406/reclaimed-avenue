@@ -74,7 +74,7 @@ function classifyMap(filename) {
   return { isSRGB, isNormal, isLightmap, isAlpha };
 }
 
-async function runPythonWebpAndRgba() {
+async function runPythonWebpAndRgba(maps) {
   await mkdir(OUT_WEBP, { recursive: true });
   await mkdir(TMP_RGBA, { recursive: true });
 
@@ -108,7 +108,7 @@ print(json.dumps(meta))
 `;
   const stdout = execFileSync(
     'python',
-    ['-c', pyCode, SRC_TEX_DIR, OUT_WEBP, TMP_RGBA, JSON.stringify(RUNTIME_MAPS)],
+    ['-c', pyCode, SRC_TEX_DIR, OUT_WEBP, TMP_RGBA, JSON.stringify(maps)],
     { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }
   );
   return JSON.parse(stdout.trim());
@@ -124,17 +124,22 @@ async function copyBasisTranscoder() {
 
 async function main() {
   const t0 = performance.now();
+  const onlyIdx = process.argv.indexOf('--only');
+  const maps = onlyIdx >= 0 && process.argv[onlyIdx + 1]
+    ? process.argv[onlyIdx + 1].split(',').map((s) => s.trim()).filter(Boolean)
+    : RUNTIME_MAPS;
+
   await mkdir(OUT_KTX2, { recursive: true });
   await copyBasisTranscoder();
 
-  console.log(`Preparing ${RUNTIME_MAPS.length} textures (WebP + KTX2 UASTC)...`);
-  const meta = await runPythonWebpAndRgba();
+  console.log(`Preparing ${maps.length} textures (WebP + KTX2 UASTC)...`);
+  const meta = await runPythonWebpAndRgba(maps);
 
   let totalWebpKB = 0;
   let totalKtx2KB = 0;
 
-  for (let i = 0; i < RUNTIME_MAPS.length; i++) {
-    const name = RUNTIME_MAPS[i];
+  for (let i = 0; i < maps.length; i++) {
+    const name = maps[i];
     const stem = path.parse(name).name;
     const { width, height, webp_kb } = meta[name];
     const { isSRGB, isNormal, isLightmap } = classifyMap(name);
@@ -160,15 +165,15 @@ async function main() {
     const ktxKB = +(ktxBytes.byteLength / 1024).toFixed(1);
     totalWebpKB += webp_kb;
     totalKtx2KB += ktxKB;
-    if ((i + 1) % 7 === 0 || i === RUNTIME_MAPS.length - 1) {
-      console.log(`  [${i + 1}/${RUNTIME_MAPS.length}] ${stem} (${width}x${height}): WebP ${webp_kb} KB | KTX2 ${ktxKB} KB`);
+    if ((i + 1) % 7 === 0 || i === maps.length - 1) {
+      console.log(`  [${i + 1}/${maps.length}] ${stem} (${width}x${height}): WebP ${webp_kb} KB | KTX2 ${ktxKB} KB`);
     }
   }
 
   await rm(TMP_RGBA, { recursive: true, force: true });
 
   const report = {
-    count: RUNTIME_MAPS.length,
+    count: maps.length,
     elapsed_s: +((performance.now() - t0) / 1000).toFixed(1),
     total_webp_mb: +(totalWebpKB / 1024).toFixed(2),
     total_ktx2_mb: +(totalKtx2KB / 1024).toFixed(2),

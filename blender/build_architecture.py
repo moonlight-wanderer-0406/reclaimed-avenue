@@ -680,7 +680,7 @@ def build_west_office(mats: dict, col) -> None:
         fh = zt - zb
         slab_t = 0.30
         spandrel_h = 0.86 if fl > 0 else 0.42
-        col_h = fh - 0.03  # tiny 15mm step avoids coplanar top/bottom column overlap across floors
+        col_h = fh + 0.04  # overlap 2cm into floor slabs so zero horizontal sky cracks appear between stories
 
         if fl == 4:
             add_box(bm, Vector(((x0 + x1) * 0.5, (ys[2] + y1 - 0.04) * 0.5, zb + slab_t * 0.5)),
@@ -694,11 +694,22 @@ def build_west_office(mats: dict, col) -> None:
             add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, zb + slab_t * 0.5)),
                     Vector((x1 - x0 - 0.12, y1 - y0 - 0.12, slab_t)), mat_idx=0)
 
-        # Interior dark core wall (inset clear of floor slabs -> zero z-fighting)
-        add_box(bm, Vector((x1 - 3.6, (y0 + y1) * 0.5, zb + slab_t + (fh - slab_t) * 0.5)), Vector((0.35, y1 - y0 - 2.6, fh - slab_t - 0.06)), mat_idx=4)
-        add_box(bm, Vector(((x0 + x1) * 0.5, y0 + 3.6, zb + slab_t + (fh - slab_t) * 0.5)), Vector((x1 - x0 - 2.6, 0.35, fh - slab_t - 0.06)), mat_idx=4)
+        # Interior dark partition walls cleanly trimmed under intact roof zone + grounded interior spine column
+        y_int_start = ys[3] if fl == 4 else (y0 + 1.3)
+        y_int_len = max(1.2, (y1 - 1.3) - y_int_start)
+        add_box(bm, Vector((x1 - 3.6, y_int_start + y_int_len * 0.5, zb + slab_t + (fh - slab_t) * 0.5)),
+                Vector((0.35, y_int_len, fh - slab_t + 0.02)), mat_idx=4)
+        # Continuous concrete structural interior columns supporting the 5th-floor roof slab cleanly
+        for col_y in (ys[2], ys[3]):
+            add_box(bm, Vector((x1 - 3.6, col_y, zb + fh * 0.5)), Vector((0.56, 0.56, col_h)), mat_idx=0)
+        if fl < 4:
+            add_box(bm, Vector(((x0 + x1) * 0.5, y0 + 3.6, zb + slab_t + (fh - slab_t) * 0.5)),
+                    Vector((x1 - x0 - 2.6, 0.35, fh - slab_t + 0.02)), mat_idx=4)
         for jy in (1, 3):
-            add_box(bm, Vector((x1 - 2.0, ys[jy], zb + slab_t + (fh - slab_t) * 0.5)), Vector((2.8, 0.22, fh - slab_t - 0.06)), mat_idx=4)
+            if fl == 4 and jy == 1:
+                continue
+            add_box(bm, Vector((x1 - 2.0, ys[jy], zb + slab_t + (fh - slab_t) * 0.5)),
+                    Vector((2.8, 0.22, fh - slab_t + 0.02)), mat_idx=4)
 
         # Street-facing (+X) structural facade
         for j in range(ny_bays + 1):
@@ -752,25 +763,38 @@ def build_west_office(mats: dict, col) -> None:
                 add_trim_box(bm, Vector((xc, y0 + 0.24, win_b + 0.04)), Vector((bw - 0.02, 0.46, 0.09)), mat_idx=6, band=0, u_per_meter=0.45)
             add_broken_window_bay(bm, Vector((xc, y0 + 0.46, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "-y", rng, 2, 5)
 
-        # Rear (+Y) and Outer (-X) closing walls offset clear of corner columns
-        add_box(bm, Vector(((x0 + x1) * 0.5 - 0.04, y1 - 0.24, zb + fh * 0.5)), Vector((x1 - x0 - 0.85, 0.42, col_h)), mat_idx=3 if fl == 0 else 0)
-        add_box(bm, Vector((x0 + 0.24, (y0 + y1) * 0.5 + 0.04, zb + fh * 0.5)), Vector((0.42, y1 - y0 - 0.85, col_h)), mat_idx=3 if fl == 0 else 0)
+    # Continuous full-height Rear (+Y) and Outer (-X) structural shear walls + pilasters (zero inter-floor daylight cracks!)
+    total_h = top_z - z_levels[0] + 0.32
+    wall_mid_z = z_levels[0] + total_h * 0.5
+    add_box(bm, Vector(((x0 + x1) * 0.5 - 0.04, y1 - 0.24, wall_mid_z)), Vector((x1 - x0 - 0.45, 0.44, total_h)), mat_idx=0)
+    add_box(bm, Vector((x0 + 0.24, (y0 + y1) * 0.5 + 0.04, wall_mid_z)), Vector((0.44, y1 - y0 - 0.45, total_h)), mat_idx=0)
+    for px in xs[1:-1]:
+        add_box(bm, Vector((px, y1 - 0.12, wall_mid_z)), Vector((0.52, 0.42, total_h)), mat_idx=0)
+    for py in ys[1:-1]:
+        add_box(bm, Vector((x0 + 0.12, py, wall_mid_z)), Vector((0.42, 0.52, total_h)), mat_idx=0)
 
-    # Partial roof slab + parapets + rooftop elevator core & corroded HVAC box
+    # Partial roof slab + parapets + detailed rooftop elevator core & corroded HVAC chillers
     roof_bpts = add_jagged_slab(bm, x0, x1, y0 + 4.4, y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=11, amp=0.95)
     for bp in roof_bpts:
         if rng.random() < 0.78:
             add_bent_rebar(bm, bp, Vector((rng.uniform(-0.15, 0.25), -1.0, 0.05)),
                            rng.uniform(0.9, 2.2), 0.025, rng, mat_idx=2, droop=0.58)
-    # Parapets along intact edges mapped to Band 3 coping trim
-    add_trim_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.20, top_z + 0.80)), Vector((x1 - x0, 0.36, 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
-    add_trim_box(bm, Vector((x0 + 0.20, (y0 + 4.4 + y1) * 0.5, top_z + 0.80)), Vector((0.36, y1 - y0 - 4.4, 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
-    add_trim_box(bm, Vector((x1 - 0.20, (ys[2] + y1) * 0.5, top_z + 0.80)), Vector((0.36, y1 - ys[2], 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
-    # Rooftop elevator bulkhead & rusted HVAC chiller
-    add_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 1.85)), Vector((4.6, 5.2, 3.1)), mat_idx=0)
-    add_trim_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 3.45)), Vector((5.0, 5.6, 0.24)), mat_idx=6, band=2, u_per_meter=0.32)
-    add_box(bm, Vector((x1 - 3.6, y1 - 4.0, top_z + 1.05)), Vector((2.6, 2.0, 1.45)), mat_idx=2)
-    add_box(bm, Vector((x1 - 3.6, y1 - 6.6, top_z + 0.85)), Vector((1.8, 1.6, 1.05)), mat_idx=2)
+    # Parapets along intact edges mapped to Band 3 coping trim (seated 4cm into roof slab!)
+    add_trim_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.20, top_z + 0.78)), Vector((x1 - x0, 0.38, 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
+    add_trim_box(bm, Vector((x0 + 0.20, (y0 + 4.4 + y1) * 0.5, top_z + 0.78)), Vector((0.38, y1 - y0 - 4.4, 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
+    add_trim_box(bm, Vector((x1 - 0.20, (ys[2] + y1) * 0.5, top_z + 0.78)), Vector((0.38, y1 - ys[2], 0.96)), mat_idx=6, band=3, u_per_meter=0.30)
+    # Rooftop elevator bulkhead seated cleanly into roof slab + recessed rusted service door + overhang + HVAC pads
+    add_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 1.80)), Vector((4.6, 5.2, 3.24)), mat_idx=0)
+    add_trim_box(bm, Vector((x0 + 4.5, y1 - 4.6, top_z + 3.46)), Vector((5.0, 5.6, 0.26)), mat_idx=6, band=2, u_per_meter=0.32)
+    add_box(bm, Vector((x0 + 6.82, y1 - 4.6, top_z + 1.38)), Vector((0.14, 1.12, 2.15)), mat_idx=2)
+    add_trim_box(bm, Vector((x0 + 7.12, y1 - 4.6, top_z + 2.54)), Vector((0.68, 1.48, 0.14)), mat_idx=6, band=2, u_per_meter=0.45)
+    # Corroded HVAC chillers seated on concrete housekeeping plinths with top fan housings
+    add_box(bm, Vector((x1 - 3.6, y1 - 4.0, top_z + 0.42)), Vector((2.9, 2.3, 0.24)), mat_idx=3)
+    add_box(bm, Vector((x1 - 3.6, y1 - 4.0, top_z + 1.18)), Vector((2.5, 1.9, 1.32)), mat_idx=2)
+    add_cylinder_tube(bm, Vector((x1 - 4.1, y1 - 4.0, top_z + 1.80)), Vector((x1 - 4.1, y1 - 4.0, top_z + 2.02)), 0.42, 0.40, 10, 2)
+    add_cylinder_tube(bm, Vector((x1 - 3.1, y1 - 4.0, top_z + 1.80)), Vector((x1 - 3.1, y1 - 4.0, top_z + 2.02)), 0.42, 0.40, 10, 2)
+    add_box(bm, Vector((x1 - 3.6, y1 - 6.6, top_z + 0.40)), Vector((2.1, 1.8, 0.22)), mat_idx=3)
+    add_box(bm, Vector((x1 - 3.6, y1 - 6.6, top_z + 0.96)), Vector((1.7, 1.5, 0.96)), mat_idx=2)
 
     finalize_bmesh_object("Bldg_WestOffice", bm, mat_list, col, uv_scale=0.22, base_z=0.25,
                           bevel_width=0.024, bevel_mat_indices={0, 3, 6})
@@ -805,7 +829,7 @@ def build_east_collapse(mats: dict, col) -> None:
         zt = z_levels[fl + 1]
         fh = zt - zb
         slab_t = 0.30
-        col_h = fh - 0.03
+        col_h = fh + 0.04  # overlap 2cm into slabs so zero horizontal cracks appear between floors
         cy = collapse_y_cut[fl]
         cx = collapse_x_cut[fl]
 
@@ -821,9 +845,20 @@ def build_east_collapse(mats: dict, col) -> None:
             if rng.random() < 0.75:
                 add_bent_rebar(bm, bp, Vector((-1.0, -0.20, -0.05)), rng.uniform(0.95, 2.15), 0.025, rng, mat_idx=2, droop=0.55)
 
-        # Interior core walls inset clear of floor slabs
-        add_box(bm, Vector((xs[2], (cy + y1 - 0.5) * 0.5, zb + slab_t + (fh - slab_t) * 0.5)), Vector((0.32, max(0.5, y1 - cy - 0.6), fh - slab_t - 0.08)), mat_idx=4)
-        add_box(bm, Vector(((cx + x1 - 0.5) * 0.5, ys[2], zb + slab_t + (fh - slab_t) * 0.5)), Vector((max(0.5, x1 - cx - 0.6), 0.30, fh - slab_t - 0.08)), mat_idx=4)
+        # Continuous concrete interior columns supporting the surviving NE roof slab cleanly on every floor!
+        add_box(bm, Vector((xs[2], ys[3], zb + fh * 0.5)), Vector((0.58, 0.58, col_h)), mat_idx=0)
+        add_box(bm, Vector((xs[1] + 1.8, ys[3], zb + fh * 0.5)), Vector((0.56, 0.56, col_h)), mat_idx=0)
+        # Interior dark partition walls strictly tucked under surviving slab (never sticking out naked into open sky on fl==3!)
+        y_part_start = ys[3] if fl == 3 else cy
+        if y1 - y_part_start > 1.0:
+            add_box(bm, Vector((xs[2], (y_part_start + y1 - 0.4) * 0.5, zb + slab_t + (fh - slab_t) * 0.5)),
+                    Vector((0.32, max(0.5, y1 - y_part_start - 0.5), fh - slab_t + 0.02)), mat_idx=4)
+        if fl < 3:
+            add_box(bm, Vector(((cx + x1 - 0.5) * 0.5, ys[2], zb + slab_t + (fh - slab_t) * 0.5)),
+                    Vector((max(0.5, x1 - cx - 0.6), 0.30, fh - slab_t + 0.02)), mat_idx=4)
+        else:
+            add_box(bm, Vector(((xs[1] + 1.8 + x1 - 0.4) * 0.5, ys[3], zb + slab_t + (fh - slab_t) * 0.5)),
+                    Vector((max(0.5, x1 - xs[1] - 2.2), 0.30, fh - slab_t + 0.02)), mat_idx=4)
 
         for j in range(ny_bays + 1):
             if ys[j] < cy - 0.3:
@@ -868,13 +903,30 @@ def build_east_collapse(mats: dict, col) -> None:
                 add_trim_box(bm, Vector((xc, y0 + 0.24, win_b + 0.04)), Vector((bw - 0.02, 0.46, 0.09)), mat_idx=6, band=0, u_per_meter=0.45)
             add_broken_window_bay(bm, Vector((xc, y0 + 0.50, 0.5 * (win_b + win_t))), bw - 0.04, win_t - win_b - 0.04, "-y", rng, 2, 5)
 
-        add_box(bm, Vector((x1 - 0.24, (y0 + y1) * 0.5, zb + fh * 0.5)), Vector((0.42, y1 - y0 - 0.85, col_h)), mat_idx=3 if fl == 0 else 0)
-        add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.24, zb + fh * 0.5)), Vector((x1 - x0 - 0.85, 0.42, col_h)), mat_idx=3 if fl == 0 else 0)
+    # Continuous full-height outer (+X) and rear (+Y) shear walls + pilasters (zero inter-floor daylight cracks!)
+    east_total_h = top_z - z_levels[0] + 0.32
+    east_mid_z = z_levels[0] + east_total_h * 0.5
+    add_box(bm, Vector((x1 - 0.24, (y0 + y1) * 0.5, east_mid_z)), Vector((0.44, y1 - y0 - 0.45, east_total_h)), mat_idx=0)
+    add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.24, east_mid_z)), Vector((x1 - x0 - 0.45, 0.44, east_total_h)), mat_idx=0)
+    for py in ys[1:-1]:
+        add_box(bm, Vector((x1 - 0.12, py, east_mid_z)), Vector((0.42, 0.52, east_total_h)), mat_idx=0)
 
-    # Partial broken roof & parapet on surviving north/east wing
-    add_jagged_slab(bm, xs[1] + 1.2, x1, ys[2] + 1.0, y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=9, amp=0.8)
-    add_trim_box(bm, Vector(((xs[1] + 1.2 + x1) * 0.5, y1 - 0.20, top_z + 0.78)), Vector((x1 - xs[1] - 1.2, 0.36, 0.92)), mat_idx=6, band=3, u_per_meter=0.30)
-    add_trim_box(bm, Vector((x1 - 0.20, (ys[2] + 1.0 + y1) * 0.5, top_z + 0.78)), Vector((0.36, y1 - ys[2] - 1.0, 0.92)), mat_idx=6, band=3, u_per_meter=0.30)
+    # Partial broken roof & parapet on surviving north/east wing + drop beams + grounded rooftop mechanical housing
+    roof_e_x0 = xs[1] + 1.4
+    roof_e_y0 = ys[2] + 1.8
+    roof_e_bpts = add_jagged_slab(bm, roof_e_x0, x1, roof_e_y0, y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=9, amp=0.68)
+    for bp in roof_e_bpts[::2]:
+        add_bent_rebar(bm, bp, Vector((-0.25, -1.0, 0.0)), rng.uniform(0.8, 1.7), 0.024, rng, mat_idx=2, droop=0.52)
+    # Concrete roof transfer drop-beams tying the surviving NE roof slab directly onto the interior columns
+    add_box(bm, Vector(((roof_e_x0 + x1) * 0.5, ys[3], top_z - 0.22)), Vector((x1 - roof_e_x0 - 0.12, 0.48, 0.48)), mat_idx=0)
+    add_box(bm, Vector((xs[1] + 1.8, (ys[3] + y1) * 0.5, top_z - 0.22)), Vector((0.48, y1 - ys[3] - 0.12, 0.48)), mat_idx=0)
+    add_trim_box(bm, Vector(((roof_e_x0 + x1) * 0.5, y1 - 0.20, top_z + 0.78)), Vector((x1 - roof_e_x0, 0.38, 0.94)), mat_idx=6, band=3, u_per_meter=0.30)
+    add_trim_box(bm, Vector((x1 - 0.20, (roof_e_y0 + y1) * 0.5, top_z + 0.78)), Vector((0.38, y1 - roof_e_y0, 0.94)), mat_idx=6, band=3, u_per_meter=0.30)
+    # Grounded concrete exhaust bulkhead & rusted chiller box on concrete housekeeping plinth
+    add_box(bm, Vector((x1 - 3.2, y1 - 2.6, top_z + 1.35)), Vector((3.2, 3.0, 2.2)), mat_idx=0)
+    add_trim_box(bm, Vector((x1 - 3.2, y1 - 2.6, top_z + 2.50)), Vector((3.5, 3.3, 0.22)), mat_idx=6, band=2, u_per_meter=0.36)
+    add_box(bm, Vector((x1 - 6.0, y1 - 2.4, top_z + 0.42)), Vector((2.1, 1.9, 0.24)), mat_idx=3)
+    add_box(bm, Vector((x1 - 6.0, y1 - 2.4, top_z + 1.02)), Vector((1.8, 1.6, 1.08)), mat_idx=2)
 
     # Dramatic tilted fallen concrete floor slab resting on the corner rubble talus!
     tilt_slab = bmesh.new()
@@ -888,13 +940,13 @@ def build_east_collapse(mats: dict, col) -> None:
         nf.material_index = f.material_index
     tilt_slab.free()
 
-    # Protruding bent steel I-beams & large broken concrete chunks in the collapse rubble cone
+    # Protruding bent steel I-beams seated solidly inside the collapse rubble cone (zero floating beams!)
     for _ in range(5):
-        bx = rng.uniform(7.6, 12.2)
-        by = rng.uniform(-13.4, -6.2)
-        bz = ground_height(bx, by) + rng.uniform(0.15, 0.75)
-        add_box(bm, Vector((bx, by, bz)), Vector((rng.uniform(2.2, 4.4), 0.18, 0.22)), mat_idx=2,
-                rot=Euler((rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5), rng.uniform(0, math.pi))))
+        bx = rng.uniform(7.8, 12.2)
+        by = rng.uniform(-13.2, -6.4)
+        bz = ground_height(bx, by) + rng.uniform(-0.04, 0.24)
+        add_box(bm, Vector((bx, by, bz)), Vector((rng.uniform(2.2, 4.0), 0.18, 0.22)), mat_idx=2,
+                rot=Euler((rng.uniform(-0.32, 0.32), rng.uniform(-0.32, 0.32), rng.uniform(0, math.pi))))
 
     for _ in range(18):
         bx = rng.uniform(7.6, 13.8)
@@ -946,11 +998,11 @@ def build_snapped_overpass(mats: dict, col) -> None:
         x_spine_a = xa + 0.45 if break_side == "-x" else xa + 0.05
         add_jagged_slab(bm, x_spine_a, x_spine_b, y_center - 2.95, y_center + 2.95, deck_z - 1.18, deck_z - 0.32,
                         break_side, rng, 0, 1, segs=8, amp=0.75)
-        # Transverse underside ribs every 3.2m
+        # Transverse underside ribs every 3.2m (embedded 3cm into deck slab soffit -> zero floating gap!)
         n_ribs = max(2, int(abs(xb - xa) / 3.2))
         for k in range(1, n_ribs):
             rx = xa + (xb - xa) * k / n_ribs
-            add_box(bm, Vector((rx, y_center, deck_z - 0.72)), Vector((0.34, deck_w - 0.6, 0.56)), mat_idx=0)
+            add_box(bm, Vector((rx, y_center, deck_z - 0.62)), Vector((0.34, deck_w - 0.6, 0.58)), mat_idx=0)
         # Concrete Jersey barriers along both edges mapped to Band 7 bridge coping trim!
         bx_a = xa + 0.08 if break_side == "+x" else xa + 0.75
         bx_b = xb - 0.75 if break_side == "+x" else xb - 0.08
@@ -1016,9 +1068,10 @@ def build_east_annex_wall(mats: dict, col) -> None:
     y0, y1 = 20.6, 26.4
     gz = ground_height(19.0, 23.0)
 
-    # Mossy plinth & recessed dark interior backing
+    # Mossy plinth, recessed dark interior backing (strictly below lowest bay height 5.4m), and weathered roof slab
     add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, gz - 0.35)), Vector((x1 - x0 + 0.4, y1 - y0 + 0.4, 2.2)), mat_idx=3)
-    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5 + 0.6, gz + 3.2)), Vector((x1 - x0 - 1.6, y1 - y0 - 2.0, 5.2)), mat_idx=4)
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5 + 0.6, gz + 2.55)), Vector((x1 - x0 - 1.6, y1 - y0 - 2.0, 4.8)), mat_idx=4)
+    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, gz + 5.15)), Vector((x1 - x0 - 0.25, y1 - y0 - 0.25, 0.32)), mat_idx=0)
 
     # Structural bays along front (-Y) face (stepped broken roofline from 5.6m to 7.2m)
     nx = 4
@@ -1049,10 +1102,10 @@ def build_east_annex_wall(mats: dict, col) -> None:
 def build_background_tower(name: str, x0: float, x1: float, y0: float, y1: float,
                            floors: int, floor_h: float, seed: int, mats: dict, col,
                            shear_corner: str = "front_right") -> None:
-    """Weathered mid/far modernist ruined high-rise with deep structural bays, fins & broken roof."""
+    """Weathered mid/far modernist ruined high-rise with structural roof slab, grounded elevator core, trim & bevels."""
     rng = random.Random(seed)
     bm = bmesh.new()
-    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["interior"]]
+    mat_list = [mats["concrete"], mats["broken"], mats["rust"], mats["moss_conc"], mats["interior"], mats["arch_trim"]]
 
     gz_base = ground_height((x0 + x1) * 0.5, (y0 + y1) * 0.5)
     z0 = gz_base - 0.1
@@ -1061,50 +1114,72 @@ def build_background_tower(name: str, x0: float, x1: float, y0: float, y1: float
     # Grounded plinth seated solidly below terrain and stepping clearly above
     add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, z0 - 0.65)), Vector((x1 - x0 + 0.55, y1 - y0 + 0.55, 2.25)), mat_idx=3)
 
-    # Interior dark concrete shadow core recessed cleanly inside slabs/walls
-    add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, z0 + 0.40 + (floors - 1) * floor_h * 0.5)),
-            Vector((x1 - x0 - 3.0, y1 - y0 - 3.0, (floors - 1) * floor_h - 0.2)), mat_idx=4)
-
     nx = max(3, int((x1 - x0) / 3.6))
     ny = max(3, int((y1 - y0) / 3.8))
     xs = [x0 + (x1 - x0) * i / nx for i in range(nx + 1)]
     ys = [y0 + (y1 - y0) * j / ny for j in range(ny + 1)]
 
+    # Intact surviving rear-half X/Y bounds for sheared top floors & roof slab (guarantees 100% solid support under roof & core!)
+    roof_x0 = x0 + 0.08 if shear_corner == "front_right" else (x0 + (x1 - x0) * 0.36)
+    roof_x1 = (x1 - (x1 - x0) * 0.36) if shear_corner == "front_right" else (x1 - 0.08)
+    roof_y0 = y0 + (y1 - y0) * 0.34
+    roof_y1 = y1 - 0.08
+
     for fl in range(floors):
         zb = z0 + fl * floor_h
         zt = zb + floor_h
-        col_h = floor_h - 0.04
+        slab_t = 0.30
+        col_h = floor_h + 0.04  # overlap 2cm into slabs -> zero horizontal air cracks between floors!
         is_top_damage = fl >= floors - 2
 
-        # Floor slab inset 0.12m inside outer wall lines -> zero z-fighting!
+        # Floor slab inset slightly inside outer wall plane
         if is_top_damage and shear_corner == "front_right":
-            bpts = add_jagged_slab(bm, x0 + 0.12, x1 - 3.6 * (fl - floors + 3), y0 + 2.2 * (fl - floors + 3), y1 - 0.12,
-                                   zb, zb + 0.30, "-y", rng, 0, 1, segs=8, amp=0.75)
+            sx1 = max(roof_x1 + 0.25, x1 - 3.2 * (fl - floors + 3))
+            sy0 = min(roof_y0 - 0.15, y0 + 2.0 * (fl - floors + 3))
+            bpts = add_jagged_slab(bm, x0 + 0.10, sx1, sy0, y1 - 0.10, zb, zb + slab_t, "-y", rng, 0, 1, segs=8, amp=0.65)
             for bp in bpts[::2]:
-                add_bent_rebar(bm, bp, Vector((0.15, -1.0, 0.0)), rng.uniform(1.0, 2.2), 0.03, rng, mat_idx=2, droop=0.52)
+                add_bent_rebar(bm, bp, Vector((0.15, -1.0, 0.0)), rng.uniform(1.0, 2.1), 0.03, rng, mat_idx=2, droop=0.52)
+            # Clean per-floor recessed interior shear partitions ONLY beneath surviving floor zone (never a raw floating cube!)
+            add_box(bm, Vector(((x0 + sx1) * 0.5, (sy0 + y1) * 0.5 + 0.6, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((max(1.0, sx1 - x0 - 2.6), 0.34, floor_h - slab_t + 0.02)), mat_idx=4)
+            add_box(bm, Vector((x0 + (sx1 - x0) * 0.45, (sy0 + y1) * 0.5 + 0.8, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((0.32, max(1.0, y1 - sy0 - 2.8), floor_h - slab_t + 0.02)), mat_idx=4)
         elif is_top_damage and shear_corner == "front_left":
-            bpts = add_jagged_slab(bm, x0 + 3.4 * (fl - floors + 3), x1 - 0.12, y0 + 2.0 * (fl - floors + 3), y1 - 0.12,
-                                   zb, zb + 0.30, "-y", rng, 0, 1, segs=8, amp=0.75)
+            sx0 = min(roof_x0 - 0.25, x0 + 3.0 * (fl - floors + 3))
+            sy0 = min(roof_y0 - 0.15, y0 + 2.0 * (fl - floors + 3))
+            bpts = add_jagged_slab(bm, sx0, x1 - 0.10, sy0, y1 - 0.10, zb, zb + slab_t, "-y", rng, 0, 1, segs=8, amp=0.65)
             for bp in bpts[::2]:
-                add_bent_rebar(bm, bp, Vector((-0.15, -1.0, 0.0)), rng.uniform(1.0, 2.2), 0.03, rng, mat_idx=2, droop=0.52)
+                add_bent_rebar(bm, bp, Vector((-0.15, -1.0, 0.0)), rng.uniform(1.0, 2.1), 0.03, rng, mat_idx=2, droop=0.52)
+            add_box(bm, Vector(((sx0 + x1) * 0.5, (sy0 + y1) * 0.5 + 0.6, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((max(1.0, x1 - sx0 - 2.6), 0.34, floor_h - slab_t + 0.02)), mat_idx=4)
+            add_box(bm, Vector((x1 - (x1 - sx0) * 0.45, (sy0 + y1) * 0.5 + 0.8, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((0.32, max(1.0, y1 - sy0 - 2.8), floor_h - slab_t + 0.02)), mat_idx=4)
         else:
-            add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, zb + 0.16)), Vector((x1 - x0 - 0.24, y1 - y0 - 0.24, 0.30)), mat_idx=0)
+            add_box(bm, Vector(((x0 + x1) * 0.5, (y0 + y1) * 0.5, zb + slab_t * 0.5)),
+                    Vector((x1 - x0 - 0.20, y1 - y0 - 0.20, slab_t)), mat_idx=0)
+            # Recessed dark room backing walls per intact lower story
+            add_box(bm, Vector(((x0 + x1) * 0.5, y0 + 2.6, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((x1 - x0 - 2.2, 0.34, floor_h - slab_t + 0.02)), mat_idx=4)
+            add_box(bm, Vector((x0 + 2.4, (y0 + y1) * 0.5, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((0.34, y1 - y0 - 2.4, floor_h - slab_t + 0.02)), mat_idx=4)
+            add_box(bm, Vector((x1 - 2.4, (y0 + y1) * 0.5, zb + slab_t + (floor_h - slab_t) * 0.5)),
+                    Vector((0.34, y1 - y0 - 2.4, floor_h - slab_t + 0.02)), mat_idx=4)
 
         for i in range(nx + 1):
             if is_top_damage and shear_corner == "front_right" and i >= nx - (fl - floors + 2):
                 continue
             if is_top_damage and shear_corner == "front_left" and i <= (fl - floors + 2):
                 continue
-            add_box(bm, Vector((xs[i], y0 + 0.28, zb + floor_h * 0.5)), Vector((0.52, 0.78, col_h)), mat_idx=3 if fl == 0 else 0)
+            add_box(bm, Vector((xs[i], y0 + 0.28, zb + floor_h * 0.5)), Vector((0.54, 0.78, col_h)), mat_idx=3 if fl == 0 else 0)
         for i in range(nx):
             if is_top_damage and shear_corner == "front_right" and i >= nx - 1 - (fl - floors + 2):
                 continue
             if is_top_damage and shear_corner == "front_left" and i <= (fl - floors + 2):
                 continue
             xc = 0.5 * (xs[i] + xs[i + 1])
-            bw = (xs[i + 1] - xs[i]) - 0.58
-            add_box(bm, Vector((xc, y0 + 0.44, zb + 0.68)), Vector((bw, 0.32, 0.88)), mat_idx=0)
-            add_box(bm, Vector((xc, y0 + 0.26, zt - 0.24)), Vector((bw, 0.56, 0.42)), mat_idx=0)
+            bw = (xs[i + 1] - xs[i]) - 0.56
+            add_trim_box(bm, Vector((xc, y0 + 0.44, zb + 0.68)), Vector((bw, 0.32, 0.88)), mat_idx=5, band=1, u_per_meter=0.30)
+            add_trim_box(bm, Vector((xc, y0 + 0.26, zt - 0.24)), Vector((bw, 0.56, 0.42)), mat_idx=5, band=1, u_per_meter=0.32)
             if rng.random() > 0.3:
                 add_box(bm, Vector((xc, y0 + 0.55, zb + floor_h * 0.58)), Vector((0.06, 0.08, floor_h - 1.45)), mat_idx=2)
 
@@ -1114,21 +1189,95 @@ def build_background_tower(name: str, x0: float, x1: float, y0: float, y1: float
             if is_top_damage and shear_corner == "front_left" and sx < x1 - 1.0:
                 continue
             for j in range(1, ny):  # skip corner indices 0 and ny to avoid overlapping front/rear corner columns!
-                add_box(bm, Vector((sx, ys[j], zb + floor_h * 0.5)), Vector((0.76, 0.52, col_h)), mat_idx=3 if fl == 0 else 0)
+                add_box(bm, Vector((sx, ys[j], zb + floor_h * 0.5)), Vector((0.76, 0.54, col_h)), mat_idx=3 if fl == 0 else 0)
             for j in range(ny):
                 yc = 0.5 * (ys[j] + ys[j + 1])
-                bw = (ys[j + 1] - ys[j]) - 0.58
-                add_box(bm, Vector((sx + (0.14 if sx < x0 + 1.0 else -0.14), yc, zb + 0.68)), Vector((0.32, bw, 0.88)), mat_idx=0)
-                add_box(bm, Vector((sx, yc, zt - 0.24)), Vector((0.56, bw, 0.42)), mat_idx=0)
+                bw = (ys[j + 1] - ys[j]) - 0.56
+                add_trim_box(bm, Vector((sx + (0.14 if sx < x0 + 1.0 else -0.14), yc, zb + 0.68)), Vector((0.32, bw, 0.88)), mat_idx=5, band=1, u_per_meter=0.30)
+                add_trim_box(bm, Vector((sx, yc, zt - 0.24)), Vector((0.56, bw, 0.42)), mat_idx=5, band=1, u_per_meter=0.32)
 
-        add_box(bm, Vector(((x0 + x1) * 0.5, y1 - 0.25, zb + floor_h * 0.5)), Vector((x1 - x0 - 0.82, 0.48, col_h)), mat_idx=0)
+    # Continuous monolithic Rear (+Y) shear wall: full height behind intact roof wing, stepped down on sheared corner!
+    intact_rear_h = top_z - z0 + 0.34
+    intact_mid_z = z0 + intact_rear_h * 0.5
+    sheared_top_z = z0 + (floors - 2) * floor_h + 0.36
+    sheared_rear_h = sheared_top_z - z0
+    sheared_mid_z = z0 + sheared_rear_h * 0.5
 
-    # Rooftop shear core / elevator tower giving dramatic stepped skyline!
-    core_x = x0 + (x1 - x0) * (0.30 if shear_corner == "front_right" else 0.70)
-    add_box(bm, Vector((core_x, y1 - 4.2, top_z + 1.8)), Vector((4.8, 4.6, 4.2)), mat_idx=0)
-    add_box(bm, Vector((core_x, y1 - 4.2, top_z + 4.0)), Vector((5.1, 4.9, 0.28)), mat_idx=0)
+    # Full-height intact rear wall directly supporting the roof slab (overlapped slightly past roof inner edge)
+    int_w_x0 = x0 + 0.14 if shear_corner == "front_right" else (roof_x0 - 0.18)
+    int_w_x1 = (roof_x1 + 0.18) if shear_corner == "front_right" else (x1 - 0.14)
+    add_box(bm, Vector(((int_w_x0 + int_w_x1) * 0.5, y1 - 0.25, intact_mid_z)),
+            Vector((int_w_x1 - int_w_x0, 0.50, intact_rear_h)), mat_idx=0)
 
-    finalize_bmesh_object(name, bm, mat_list, col, uv_scale=0.18, base_z=z0)
+    # Lower sheared-wing rear wall cleanly stepped down to the intact lower floors + fractured top cap & protruding rebar
+    sh_w_x0 = int_w_x1 - 0.08 if shear_corner == "front_right" else (x0 + 0.14)
+    sh_w_x1 = (x1 - 0.14) if shear_corner == "front_right" else (int_w_x0 + 0.08)
+    if sh_w_x1 - sh_w_x0 > 0.6:
+        add_box(bm, Vector(((sh_w_x0 + sh_w_x1) * 0.5, y1 - 0.25, sheared_mid_z)),
+                Vector((sh_w_x1 - sh_w_x0, 0.50, sheared_rear_h)), mat_idx=0)
+        # Broken jagged shoulder stepping down from intact rear wall to sheared corner (avoids flat-billboard cut!)
+        step_w = min(2.4, (sh_w_x1 - sh_w_x0) * 0.45)
+        step_cx = (int_w_x1 + step_w * 0.45) if shear_corner == "front_right" else (int_w_x0 - step_w * 0.45)
+        add_box(bm, Vector((step_cx, y1 - 0.25, sheared_top_z + floor_h * 0.48)),
+                Vector((step_w, 0.50, floor_h * 0.96)), mat_idx=1, jitter=0.08, rng=rng)
+        add_box(bm, Vector(((sh_w_x0 + sh_w_x1) * 0.5, y1 - 0.25, sheared_top_z + 0.14)),
+                Vector((sh_w_x1 - sh_w_x0, 0.54, 0.28)), mat_idx=1, jitter=0.05, rng=rng)
+        for rk in range(4):
+            rx = sh_w_x0 + (sh_w_x1 - sh_w_x0) * (rk + 0.5) / 4.0
+            add_bent_rebar(bm, Vector((rx, y1 - 0.25, sheared_top_z + 0.22)),
+                           Vector((0.2 if shear_corner == "front_right" else -0.2, -0.3, 1.0)),
+                           rng.uniform(0.75, 1.45), 0.024, rng, mat_idx=2, droop=0.35)
+
+    for px in xs:
+        is_intact_px = (px <= int_w_x1 + 0.15) if shear_corner == "front_right" else (px >= int_w_x0 - 0.15)
+        ph = intact_rear_h if is_intact_px else sheared_rear_h
+        add_box(bm, Vector((px, y1 - 0.14, z0 + ph * 0.5)), Vector((0.54, 0.48, ph)), mat_idx=0)
+
+    # Dedicated concrete support columns + transfer beams directly under the fractured roof slab on top 2 floors!
+    inner_edge_x = (roof_x1 - 0.30) if shear_corner == "front_right" else (roof_x0 + 0.30)
+    sup_z0 = z0 + (floors - 2) * floor_h
+    sup_h = top_z - sup_z0 + 0.06
+    for sup_y in (roof_y0 + 0.55, (roof_y0 + roof_y1) * 0.55):
+        add_box(bm, Vector((inner_edge_x, sup_y, sup_z0 + sup_h * 0.5)), Vector((0.56, 0.56, sup_h)), mat_idx=0)
+    mid_roof_x = 0.5 * (roof_x0 + roof_x1)
+    add_box(bm, Vector((mid_roof_x, roof_y0 + 0.55, sup_z0 + sup_h * 0.5)), Vector((0.56, 0.56, sup_h)), mat_idx=0)
+    # Concrete transfer beams underneath roof slab edges
+    add_box(bm, Vector((inner_edge_x, (roof_y0 + 0.55 + roof_y1) * 0.5, top_z - 0.22)),
+            Vector((0.46, roof_y1 - roof_y0 - 0.55, 0.46)), mat_idx=0)
+    add_box(bm, Vector(((roof_x0 + roof_x1) * 0.5, roof_y0 + 0.55, top_z - 0.22)),
+            Vector((roof_x1 - roof_x0 - 0.20, 0.46, 0.46)), mat_idx=0)
+
+    # Real fractured concrete Roof Slab at top_z spanning intact rear wing + drooping snapped rebar!
+    roof_bpts = add_jagged_slab(bm, roof_x0, roof_x1, roof_y0, roof_y1, top_z, top_z + 0.34, "-y", rng, 0, 1, segs=9, amp=0.65)
+    for bp in roof_bpts[::2]:
+        add_bent_rebar(bm, bp, Vector((0.0, -1.0, 0.0)), rng.uniform(0.9, 1.8), 0.028, rng, mat_idx=2, droop=0.55)
+
+    # Weathered mossy parapet walls (Band 3 coping) seated solidly onto the surviving roof slab perimeter!
+    add_trim_box(bm, Vector(((roof_x0 + roof_x1) * 0.5, roof_y1 - 0.18, top_z + 0.78)), Vector((roof_x1 - roof_x0, 0.38, 0.94)), mat_idx=5, band=3, u_per_meter=0.28)
+    intact_side_x = roof_x0 + 0.18 if shear_corner == "front_right" else (roof_x1 - 0.18)
+    add_trim_box(bm, Vector((intact_side_x, (roof_y0 + roof_y1) * 0.5, top_z + 0.78)), Vector((0.38, roof_y1 - roof_y0, 0.94)), mat_idx=5, band=3, u_per_meter=0.28)
+
+    # Structurally grounded Elevator/Stairwell Core Shaft extending CONTINUOUSLY from top-2 floor slab up through roof!
+    core_w, core_d = 4.6, 4.4
+    core_x = max(roof_x0 + core_w * 0.5 + 0.4, min(roof_x1 - core_w * 0.5 - 0.4, x0 + (x1 - x0) * (0.28 if shear_corner == "front_right" else 0.72)))
+    core_y = y1 - 3.2
+    shaft_z0 = z0 + (floors - 2) * floor_h  # anchored 2 full stories deep inside the building frame -> NEVER floats!
+    shaft_z1 = top_z + 3.65
+    add_box(bm, Vector((core_x, core_y, (shaft_z0 + shaft_z1) * 0.5)), Vector((core_w, core_d, shaft_z1 - shaft_z0)), mat_idx=0)
+    add_trim_box(bm, Vector((core_x, core_y, shaft_z1 + 0.12)), Vector((core_w + 0.42, core_d + 0.42, 0.28)), mat_idx=5, band=2, u_per_meter=0.30)
+    # Rooftop rusted steel access door, concrete awning & louvered exhaust unit on elevator core
+    door_dir = 1.0 if shear_corner == "front_right" else -1.0
+    add_box(bm, Vector((core_x + door_dir * (core_w * 0.5 + 0.05), core_y, top_z + 1.38)), Vector((0.14, 1.15, 2.15)), mat_idx=2)
+    add_trim_box(bm, Vector((core_x + door_dir * (core_w * 0.5 + 0.34), core_y, top_z + 2.54)), Vector((0.66, 1.48, 0.14)), mat_idx=5, band=2, u_per_meter=0.45)
+    add_box(bm, Vector((core_x, core_y - core_d * 0.5 - 0.06, top_z + 2.35)), Vector((1.65, 0.16, 0.85)), mat_idx=2)
+    # Rusted rooftop HVAC unit seated cleanly onto roof slab beside the core
+    hvac_x = core_x + door_dir * (core_w * 0.5 + 1.85)
+    if roof_x0 + 1.2 < hvac_x < roof_x1 - 1.2:
+        add_box(bm, Vector((hvac_x, y1 - 2.6, top_z + 0.42)), Vector((2.2, 1.9, 0.24)), mat_idx=3)
+        add_box(bm, Vector((hvac_x, y1 - 2.6, top_z + 1.05)), Vector((1.9, 1.6, 1.08)), mat_idx=2)
+
+    finalize_bmesh_object(name, bm, mat_list, col, uv_scale=0.18, base_z=z0,
+                          bevel_width=0.024, bevel_mat_indices={0, 3, 5})
 
 
 def build_terrain_and_puddle(mats: dict, col) -> None:

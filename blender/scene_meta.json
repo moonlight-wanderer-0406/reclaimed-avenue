@@ -3,7 +3,7 @@
   "water_level": -0.085,
   "objects": {
     "Bldg_EastAnnexWall": {
-      "tris": 1044,
+      "tris": 1088,
       "dims": [
         16.22,
         6.2,
@@ -19,11 +19,11 @@
       ]
     },
     "Bldg_EastCollapse": {
-      "tris": 9272,
+      "tris": 10196,
       "dims": [
-        17.49,
+        17.39,
         18.76,
-        18.03
+        19.41
       ],
       "materials": [
         "M_Concrete_Wall",
@@ -36,56 +36,59 @@
       ]
     },
     "Bldg_FarBackdrop": {
-      "tris": 2860,
+      "tris": 9588,
       "dims": [
         24.25,
-        12.05,
-        22.91
+        14.29,
+        22.68
       ],
       "materials": [
         "M_Concrete_Wall",
         "M_Concrete_Broken",
         "M_Rust_Metal",
         "M_Concrete_Mossy",
-        "M_Interior_Dark"
+        "M_Interior_Dark",
+        "M_Arch_Trim"
       ]
     },
     "Bldg_NorthTowerL": {
-      "tris": 3628,
+      "tris": 12264,
       "dims": [
         15.95,
-        15.3,
-        33.51
+        15.31,
+        33.28
       ],
       "materials": [
         "M_Concrete_Wall",
         "M_Concrete_Broken",
         "M_Rust_Metal",
         "M_Concrete_Mossy",
-        "M_Interior_Dark"
+        "M_Interior_Dark",
+        "M_Arch_Trim"
       ]
     },
     "Bldg_NorthTowerR": {
-      "tris": 4600,
+      "tris": 15770,
       "dims": [
         16.15,
-        16.08,
-        37.87
+        15.93,
+        37.64
       ],
       "materials": [
         "M_Concrete_Wall",
         "M_Concrete_Broken",
         "M_Rust_Metal",
         "M_Concrete_Mossy",
-        "M_Interior_Dark"
+        "M_Interior_Dark",
+        "M_Arch_Trim"
       ]
     },
     "Bldg_WestOffice": {
-      "tris": 13210,
+      "tris": 13754,
       "dims": [
         13.88,
         19.95,
-        23.9
+        23.91
       ],
       "materials": [
         "M_Concrete_Wall",
@@ -185,5 +188,5 @@
       ]
     }
   },
-  "total_tris": 68276
+  "total_tris": 96322
 }

@@ -4,14 +4,14 @@
   "warnings_count": 0,
   "warnings": [],
   "sizes_mb": {
-    "dist_total": 65.68,
+    "dist_total": 67.24,
     "app_js_kb": 818.2,
-    "architecture_glb_mb": 3.88,
+    "architecture_glb_mb": 5.48,
     "organic_glb_mb": 0.67,
-    "textures_ktx2_mb": 59.77,
+    "textures_ktx2_mb": 59.73,
     "textures_webp_mb": 0.0
   },
-  "startup_ms": 3777.2,
+  "startup_ms": 4312.9,
   "texture_leak_delta": 0,
   "presets_720p": {
     "street": {
@@ -19,14 +19,14 @@
       "p50Ms": 16.7,
       "p95Ms": 16.7,
       "fps": 60,
-      "calls": 279,
-      "mirrorCalls": 72,
+      "calls": 101,
+      "mirrorCalls": 76,
       "mirrorSkipped": false,
-      "triangles": 892997,
-      "geometries": 75,
+      "triangles": 442578,
+      "geometries": 78,
       "textures": 68,
       "programs": 39,
-      "loadMs": 1189,
+      "loadMs": 1353,
       "config": {
         "tex": "ktx2",
         "gi": "baked",
@@ -42,14 +42,14 @@
       "p50Ms": 16.7,
       "p95Ms": 16.8,
       "fps": 60,
-      "calls": 280,
-      "mirrorCalls": 71,
+      "calls": 293,
+      "mirrorCalls": 76,
       "mirrorSkipped": false,
-      "triangles": 893009,
-      "geometries": 75,
+      "triangles": 1005233,
+      "geometries": 78,
       "textures": 68,
       "programs": 39,
-      "loadMs": 1189,
+      "loadMs": 1353,
       "config": {
         "tex": "ktx2",
         "gi": "baked",
@@ -61,18 +61,18 @@
       }
     },
     "overpass": {
-      "avgMs": 16.66,
+      "avgMs": 16.67,
       "p50Ms": 16.7,
       "p95Ms": 16.7,
       "fps": 60,
-      "calls": 89,
+      "calls": 287,
       "mirrorCalls": 0,
       "mirrorSkipped": true,
-      "triangles": 407642,
-      "geometries": 75,
+      "triangles": 1004053,
+      "geometries": 78,
       "textures": 68,
       "programs": 39,
-      "loadMs": 1189,
+      "loadMs": 1353,
       "config": {
         "tex": "ktx2",
         "gi": "baked",
@@ -86,16 +86,16 @@
     "rooftop": {
       "avgMs": 16.67,
       "p50Ms": 16.7,
-      "p95Ms": 16.8,
+      "p95Ms": 16.7,
       "fps": 60,
-      "calls": 99,
-      "mirrorCalls": 73,
+      "calls": 102,
+      "mirrorCalls": 76,
       "mirrorSkipped": false,
-      "triangles": 414600,
-      "geometries": 75,
+      "triangles": 442646,
+      "geometries": 78,
       "textures": 68,
       "programs": 39,
-      "loadMs": 1189,
+      "loadMs": 1353,
       "config": {
         "tex": "ktx2",
         "gi": "baked",
@@ -109,10 +109,10 @@
   },
   "stress_1080p": {
     "street": {
-      "avgMs": 48.15,
+      "avgMs": 16.66,
       "p50Ms": 16.7,
       "p95Ms": 16.8,
-      "fps": 20.8
+      "fps": 60
     },
     "puddle": {
       "avgMs": 16.67,
@@ -133,30 +133,30 @@
   "visual_gates": {
     "cycles_diff": {
       "street": {
-        "webgl_mean_luma": 0.221,
+        "webgl_mean_luma": 0.2233,
         "cycles_mean_luma": 0.2714,
-        "webgl_std_luma": 0.1739,
+        "webgl_std_luma": 0.1738,
         "cycles_std_luma": 0.2126,
-        "hist_l1": 0.7193
+        "hist_l1": 0.7029
       },
       "puddle": {
-        "webgl_mean_luma": 0.2107,
+        "webgl_mean_luma": 0.2165,
         "cycles_mean_luma": 0.2549,
-        "webgl_std_luma": 0.1673,
+        "webgl_std_luma": 0.1655,
         "cycles_std_luma": 0.2304,
-        "hist_l1": 0.4424
+        "hist_l1": 0.3886
       }
     },
     "albedo_calibration": {
       "asphalt_linear_median": 0.0316,
       "asphalt_in_range": true,
-      "concrete_linear_median": 0.0597,
+      "concrete_linear_median": 0.0595,
       "concrete_in_range": true
     },
     "three_value_balance": {
-      "shadow_pct": 64.1,
-      "midtone_pct": 29.3,
-      "highlight_pct": 6.7
+      "shadow_pct": 62.6,
+      "midtone_pct": 30.5,
+      "highlight_pct": 6.9
     }
   }
 }

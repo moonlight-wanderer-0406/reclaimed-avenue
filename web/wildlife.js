@@ -128,7 +128,7 @@ transformed = posW + rightB * transformed.x + upB * transformed.y + fwd * transf
   const perchSpots = [
     { pos: [-5.1, 8.38, -9.85], yaw: 0.65, phase: 0.4 },
     { pos: [-4.4, 8.38, -9.82], yaw: -0.35, phase: 2.3 },
-    { pos: [-5.35, 7.65, 1.85], yaw: 1.15, phase: 4.1 },
+    { pos: [5.4, 8.38, -9.82], yaw: 2.35, phase: 4.1 },
   ];
   if (birdPerchMesh) {
     const pGeo = birdPerchMesh.geometry.clone();
