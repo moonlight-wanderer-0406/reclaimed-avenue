@@ -219,6 +219,32 @@ input[type="range"] {
   border-color: var(--border);
 }
 
+.controls button[aria-pressed="true"] {
+  color: #141814;
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.aov-row {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  align-items: center;
+  gap: 8px;
+}
+
+.aov-row select {
+  background: rgba(12, 16, 14, 0.92);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .status {
   position: absolute;
   top: 52%;

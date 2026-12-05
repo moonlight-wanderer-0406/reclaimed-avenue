@@ -1,10 +1,12 @@
 {
   "name": "reclaimed-avenue",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "textures": "node scripts/prepare_textures.mjs",
+    "build": "node build.mjs",
+    "serve": "node serve.mjs"
   },
   "dependencies": {
     "esbuild": "0.28.2",

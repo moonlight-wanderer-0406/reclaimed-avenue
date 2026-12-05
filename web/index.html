@@ -7,7 +7,7 @@
   <meta name="description" content="人类消逝数十年后的末世废土城市街道实时 3D 场景。">
   <link rel="icon" href="data:,">
   <title>归野废城 · Reclaimed Avenue</title>
-  <!-- STYLE -->
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <main class="scene">
@@ -32,18 +32,19 @@
     <p id="camera-help">
       <span class="pointer-help">左键环绕 <span class="dot"></span> 右键平移 <span class="dot"></span> 滚轮缩放</span>
       <span class="touch-help">单指环绕 <span class="dot"></span> 双指缩放</span>
-      <span class="sr-only">可用键盘方向键旋转视角，加减键缩放。</span>
+      <span class="sr-only">可用键盘方向键移动视角，1至4切换机位，R键复位。</span>
     </p>
 
     <section id="controls" class="controls" aria-label="大气与环境控制" hidden>
+      <button id="audio-toggle" type="button" aria-pressed="false" title="开启或关闭风声、鸟鸣与水滴空间声景">环境声景</button>
       <details class="drawer">
         <summary>光影与气象</summary>
         <div class="drawer-panel">
           <div class="slider-row">
             <label for="sun-elev">斜阳高度</label>
-            <output id="sun-value" for="sun-elev">18°</output>
+            <output id="sun-value" for="sun-elev">17°</output>
           </div>
-          <input id="sun-elev" type="range" min="6" max="32" value="18" step="1">
+          <input id="sun-elev" type="range" min="6" max="32" value="17" step="1">
 
           <div class="slider-row">
             <label for="fog-density">薄雾透视</label>
@@ -56,14 +57,27 @@
             <output id="wind-value" for="wind-strength">1.0×</output>
           </div>
           <input id="wind-strength" type="range" min="0" max="2.2" value="1.0" step="0.1">
+
+          <div class="slider-row aov-row">
+            <label for="debug-view">渲染诊断 AOV</label>
+            <select id="debug-view" aria-label="渲染诊断视图">
+              <option value="beauty">完整画质 (Beauty)</option>
+              <option value="albedo">反照率 (Albedo)</option>
+              <option value="roughness">粗糙度 (Roughness)</option>
+              <option value="normal">法线 (World Normal)</option>
+              <option value="ao">环境遮蔽 (AO)</option>
+              <option value="lightmap">间接光照 (Cycles GI)</option>
+              <option value="csm">阴影级联 (CSM)</option>
+            </select>
+          </div>
         </div>
       </details>
       <button id="reset-camera" type="button">镜头复位</button>
     </section>
 
-    <p id="status" class="status" role="status">正在载入废土建筑与生态资产…</p>
+    <p id="status" class="status" role="status">正在载入 2K 废土建筑与生态资产…</p>
     <noscript><p class="status">请启用 JavaScript 以浏览实时 3D 场景。</p></noscript>
   </main>
-  <!-- SCRIPT -->
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

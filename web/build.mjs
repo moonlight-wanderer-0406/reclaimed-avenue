@@ -1,44 +1,68 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
+/**
+ * Standard static web directory builder for Reclaimed Avenue -> web/dist/.
+ * Outputs index.html, style.css, minified app.js, and streams GLB + 2K KTX2/WebP textures over HTTP.
+ */
+import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { build } from 'esbuild';
 
-// Compress embedded GLB payloads with standard gzip (level 9), decompressed natively
-// in modern browsers via DecompressionStream('gzip') with zero external WASM/JS decoder.
-const gzipGlbPlugin = {
-  name: 'gzip-glb',
-  setup(b) {
-    b.onLoad({ filter: /\.glb$/ }, async (args) => {
-      const raw = await readFile(args.path);
-      return { contents: gzipSync(raw, { level: 9 }), loader: 'binary' };
-    });
-  },
-};
+const DIST = path.resolve('dist');
+const ASSETS = path.resolve('assets');
 
-const [html, css, license, bundle] = await Promise.all([
-  readFile('index.html', 'utf8'),
-  readFile('style.css', 'utf8'),
-  readFile('node_modules/three/LICENSE', 'utf8'),
-  build({
-    entryPoints: ['scene.js'],
-    bundle: true,
-    minify: true,
-    write: false,
-    format: 'iife',
-    target: ['chrome112', 'firefox115', 'safari16.4'],
-    plugins: [gzipGlbPlugin],
-    loader: {
-      '.glsl': 'text',
-      '.png': 'dataurl',
-      '.webp': 'dataurl',
-      '.jpg': 'dataurl',
-    },
-  }),
-]);
+async function exists(p) {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-const page = html
-  .replace('<!-- STYLE -->', () => '<style>\n' + css + '\n</style>')
-  .replace('<!-- SCRIPT -->', () => '<script>\n' + bundle.outputFiles[0].text + '\n</script>');
+async function main() {
+  const onlyTex = process.env.ONLY_TEX || 'ktx2'; // Production default: winning Basis UASTC 2K KTX2 (override ONLY_TEX=all for A/B)
+  await rm(DIST, { recursive: true, force: true });
+  await mkdir(path.join(DIST, 'assets'), { recursive: true });
 
-await mkdir('dist', { recursive: true });
-await writeFile('dist/index.html', '<!--\nThree.js\n' + license.trim() + '\n-->\n' + page);
-console.log('Built dist/index.html:', (Buffer.byteLength(page) / (1024 * 1024)).toFixed(2), 'MB');
+  const [html, css, license] = await Promise.all([
+    readFile('index.html', 'utf8'),
+    readFile('style.css', 'utf8'),
+    readFile('node_modules/three/LICENSE', 'utf8'),
+    build({
+      entryPoints: ['scene.js'],
+      bundle: true,
+      minify: true,
+      sourcemap: false,
+      format: 'esm',
+      target: ['chrome112', 'firefox115', 'safari16.4'],
+      outfile: path.join(DIST, 'app.js'),
+    }),
+  ]);
+
+  await writeFile(path.join(DIST, 'index.html'), '<!--\nThree.js\n' + license.trim() + '\n-->\n' + html);
+  await writeFile(path.join(DIST, 'style.css'), css);
+
+  // Copy geometry GLBs, Cycles SH lightprobe, and Basis transcoder WASM
+  for (const rel of ['architecture.glb', 'organic.glb', 'lightprobe.json', 'libs']) {
+    const src = path.join(ASSETS, rel);
+    if (await exists(src)) {
+      await cp(src, path.join(DIST, 'assets', rel), { recursive: true });
+    }
+  }
+
+  // Copy streamed texture directories (winning KTX2 by default; 'all' includes both for A/B experiments)
+  for (const kind of ['ktx2', 'webp']) {
+    if (onlyTex !== 'all' && onlyTex !== kind) continue;
+    const src = path.join(ASSETS, `textures_${kind}`);
+    if (await exists(src)) {
+      await cp(src, path.join(DIST, 'assets', `textures_${kind}`), { recursive: true });
+    }
+  }
+
+  const appKB = ((await stat(path.join(DIST, 'app.js'))).size / 1024).toFixed(1);
+  console.log(`Built static web directory -> ${DIST} (app.js: ${appKB} KB${onlyTex ? `, textures: ${onlyTex}` : ', textures: ktx2+webp'})`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

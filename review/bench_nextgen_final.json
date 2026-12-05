@@ -1,0 +1,162 @@
+{
+  "ok": true,
+  "errors": [],
+  "warnings_count": 0,
+  "warnings": [],
+  "sizes_mb": {
+    "dist_total": 65.68,
+    "app_js_kb": 818.2,
+    "architecture_glb_mb": 3.88,
+    "organic_glb_mb": 0.67,
+    "textures_ktx2_mb": 59.77,
+    "textures_webp_mb": 0.0
+  },
+  "startup_ms": 3777.2,
+  "texture_leak_delta": 0,
+  "presets_720p": {
+    "street": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60,
+      "calls": 279,
+      "mirrorCalls": 72,
+      "mirrorSkipped": false,
+      "triangles": 892997,
+      "geometries": 75,
+      "textures": 68,
+      "programs": 39,
+      "loadMs": 1189,
+      "config": {
+        "tex": "ktx2",
+        "gi": "baked",
+        "shadow": "csm",
+        "ao": "none",
+        "wet": "porosity",
+        "debug": "beauty",
+        "grassShadow": false
+      }
+    },
+    "puddle": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 60,
+      "calls": 280,
+      "mirrorCalls": 71,
+      "mirrorSkipped": false,
+      "triangles": 893009,
+      "geometries": 75,
+      "textures": 68,
+      "programs": 39,
+      "loadMs": 1189,
+      "config": {
+        "tex": "ktx2",
+        "gi": "baked",
+        "shadow": "csm",
+        "ao": "none",
+        "wet": "porosity",
+        "debug": "beauty",
+        "grassShadow": false
+      }
+    },
+    "overpass": {
+      "avgMs": 16.66,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60,
+      "calls": 89,
+      "mirrorCalls": 0,
+      "mirrorSkipped": true,
+      "triangles": 407642,
+      "geometries": 75,
+      "textures": 68,
+      "programs": 39,
+      "loadMs": 1189,
+      "config": {
+        "tex": "ktx2",
+        "gi": "baked",
+        "shadow": "csm",
+        "ao": "none",
+        "wet": "porosity",
+        "debug": "beauty",
+        "grassShadow": false
+      }
+    },
+    "rooftop": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 60,
+      "calls": 99,
+      "mirrorCalls": 73,
+      "mirrorSkipped": false,
+      "triangles": 414600,
+      "geometries": 75,
+      "textures": 68,
+      "programs": 39,
+      "loadMs": 1189,
+      "config": {
+        "tex": "ktx2",
+        "gi": "baked",
+        "shadow": "csm",
+        "ao": "none",
+        "wet": "porosity",
+        "debug": "beauty",
+        "grassShadow": false
+      }
+    }
+  },
+  "stress_1080p": {
+    "street": {
+      "avgMs": 48.15,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "fps": 20.8
+    },
+    "puddle": {
+      "avgMs": 16.67,
+      "p50Ms": 16.7,
+      "p95Ms": 16.7,
+      "fps": 60
+    }
+  },
+  "checks": {
+    "puddle_button": true,
+    "tour_toggle": true,
+    "reset_camera": true,
+    "audio_init_muted": true,
+    "audio_toggled_on": true,
+    "audio_toggled_off": true,
+    "film_deterministic": true
+  },
+  "visual_gates": {
+    "cycles_diff": {
+      "street": {
+        "webgl_mean_luma": 0.221,
+        "cycles_mean_luma": 0.2714,
+        "webgl_std_luma": 0.1739,
+        "cycles_std_luma": 0.2126,
+        "hist_l1": 0.7193
+      },
+      "puddle": {
+        "webgl_mean_luma": 0.2107,
+        "cycles_mean_luma": 0.2549,
+        "webgl_std_luma": 0.1673,
+        "cycles_std_luma": 0.2304,
+        "hist_l1": 0.4424
+      }
+    },
+    "albedo_calibration": {
+      "asphalt_linear_median": 0.0316,
+      "asphalt_in_range": true,
+      "concrete_linear_median": 0.0597,
+      "concrete_in_range": true
+    },
+    "three_value_balance": {
+      "shadow_pct": 64.1,
+      "midtone_pct": 29.3,
+      "highlight_pct": 6.7
+    }
+  }
+}

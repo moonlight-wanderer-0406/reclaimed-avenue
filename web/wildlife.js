@@ -1,5 +1,6 @@
 import { Group, InstancedBufferAttribute, InstancedMesh, Object3D } from 'three';
 import { groundHeightThree, mulberry32 } from './terrain.js';
+import { bindStreamedMaterialTextures, chainOnBeforeCompile } from './materials.js';
 
 function firstMesh(obj) {
   let found = null;
@@ -14,11 +15,21 @@ function firstMesh(obj) {
  * - 3 perched birds in 1 draw call + 1 shared shader (subtle glances & breathing on GPU)
  * - 1 articulated wild stag deer grazing & scanning in the sunlit mid-far grove
  */
-export function buildWildlife(organicGltf, scene, sharedUniforms) {
+export async function buildWildlife(organicGltf, scene, sharedUniforms, texBank) {
   const birdFlyMesh = firstMesh(organicGltf.scene.getObjectByName('Wildlife_Bird_Fly'));
   const birdPerchMesh = firstMesh(organicGltf.scene.getObjectByName('Wildlife_Bird_Perch'));
   const deerBody = organicGltf.scene.getObjectByName('Wildlife_Deer_Body');
   const deerNeck = organicGltf.scene.getObjectByName('Wildlife_Deer_NeckHead');
+
+  if (deerBody && texBank) {
+    const jobs = [];
+    deerBody.traverse((c) => {
+      if (!c.isMesh) return;
+      const mats = Array.isArray(c.material) ? c.material : [c.material];
+      for (const m of mats) if (m) jobs.push(bindStreamedMaterialTextures(m, texBank));
+    });
+    await Promise.all(jobs);
+  }
 
   const dummy = new Object3D();
 
@@ -52,7 +63,7 @@ export function buildWildlife(organicGltf, scene, sharedUniforms) {
     geo.setAttribute('aFlap', new InstancedBufferAttribute(flapAttr, 2));
 
     const mat = birdFlyMesh.material.clone();
-    mat.onBeforeCompile = (shader) => {
+    chainOnBeforeCompile(mat, (shader) => {
       shader.uniforms.uTime = sharedUniforms.uTime;
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -98,8 +109,7 @@ vec3 rightB = right0 * cb + up0 * sb;
 vec3 upB = up0 * cb - right0 * sb;
 transformed = posW + rightB * transformed.x + upB * transformed.y + fwd * transformed.z;`
         );
-    };
-    mat.customProgramCacheKey = () => 'bird_gpu_flight_v1';
+    }, 'bird_gpu_flight_v1');
 
     const flyerIM = new InstancedMesh(geo, mat, flockCount);
     flyerIM.castShadow = false;
@@ -126,7 +136,7 @@ transformed = posW + rightB * transformed.x + upB * transformed.y + fwd * transf
     pGeo.setAttribute('aPerchPhase', new InstancedBufferAttribute(pPhases, 1));
 
     const pMat = birdPerchMesh.material.clone();
-    pMat.onBeforeCompile = (shader) => {
+    chainOnBeforeCompile(pMat, (shader) => {
       shader.uniforms.uTime = sharedUniforms.uTime;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\nattribute float aPerchPhase;\nuniform float uTime;`)
@@ -143,8 +153,7 @@ transformed.x = rx;
 transformed.z = rz;
 transformed.y += sin(uTime * 2.2 + aPerchPhase) * 0.005 * smoothstep(0.06, 0.16, position.y);`
         );
-    };
-    pMat.customProgramCacheKey = () => 'bird_gpu_perch_v1';
+    }, 'bird_gpu_perch_v1');
 
     const percherIM = new InstancedMesh(pGeo, pMat, perchSpots.length);
     percherIM.castShadow = false;
@@ -188,12 +197,13 @@ transformed.y += sin(uTime * 2.2 + aPerchPhase) * 0.005 * smoothstep(0.06, 0.16,
       deerBody.add(deerNeckPivot);
     }
 
-    const dx = -3.8;
-    const dz = -25.8;
+    // Placed cleanly in 35m+ misty sunlit grove beyond overpass as a natural silhouette (never close-up!)
+    const dx = -2.4;
+    const dz = -35.2;
     const dy = groundHeightThree(dx, dz) - 0.02;
     deerGroup.position.set(dx, dy, dz);
-    deerGroup.rotation.y = 1.95;
-    deerGroup.scale.setScalar(1.14);
+    deerGroup.rotation.y = 1.85;
+    deerGroup.scale.setScalar(1.16);
     scene.add(deerGroup);
   }
 

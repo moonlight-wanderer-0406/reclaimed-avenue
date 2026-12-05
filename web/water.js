@@ -1,6 +1,4 @@
-import { DoubleSide, Matrix4, RepeatWrapping, ShaderMaterial, TextureLoader, Vector3 } from 'three';
-import rippleUrlA from '../textures/T_Water_Ripple_A.webp';
-import rippleUrlB from '../textures/T_Water_Ripple_B.webp';
+import { DoubleSide, Matrix4, ShaderMaterial, Vector3 } from 'three';
 
 // Depth (meters) is authored directly in Blender on Water_Puddle uv.x (single source of truth!).
 const PUDDLE_VERT = /* glsl */ `
@@ -43,7 +41,7 @@ void main() {
   float dist = length(viewVec);
   vec3 V = viewVec / max(dist, 0.001);
 
-  float rippleScale = (0.009 + 0.014 * clamp(uWind, 0.0, 2.2)) * smoothstep(0.004, 0.055, depth);
+  float rippleScale = (0.008 + 0.014 * clamp(uWind, 0.0, 2.2)) * smoothstep(0.004, 0.055, depth);
   float distFade = 1.0 - smoothstep(14.0, 42.0, dist) * 0.65;
   float windFlow = 0.35 + 0.65 * uWind;
   vec2 uvA = vWorldPos.xz * 0.48 + vec2(uTime * 0.038, uTime * 0.022) * windFlow;
@@ -79,14 +77,11 @@ void main() {
 }
 `;
 
-export async function createPuddleMaterial(reflectionTexture) {
-  const loader = new TextureLoader();
+export async function createPuddleMaterial(reflectionTexture, texBank) {
   const [ripA, ripB] = await Promise.all([
-    loader.loadAsync(rippleUrlA),
-    loader.loadAsync(rippleUrlB),
+    texBank.loadMap('T_Water_Ripple_A', { isSRGB: false, repeat: true }),
+    texBank.loadMap('T_Water_Ripple_B', { isSRGB: false, repeat: true }),
   ]);
-  ripA.wrapS = ripA.wrapT = RepeatWrapping;
-  ripB.wrapS = ripB.wrapT = RepeatWrapping;
 
   return new ShaderMaterial({
     uniforms: {

@@ -4,7 +4,7 @@ import {
   Points, RGBADepthPacking, ShaderMaterial, Vector3,
 } from 'three';
 import { groundHeightThree, isInsideBuilding, mulberry32, WATER_LEVEL } from './terrain.js';
-import { upgradeFoliageMaterial } from './materials.js';
+import { bindStreamedMaterialTextures, chainOnBeforeCompile, upgradeFoliageMaterial } from './materials.js';
 
 /**
  * Create a curved 5-blade natural wild grass tuft BufferGeometry (15 triangles per tuft,
@@ -82,7 +82,7 @@ function createGrassMaterial(sharedUniforms) {
     side: DoubleSide,
   });
 
-  mat.onBeforeCompile = (shader) => {
+  chainOnBeforeCompile(mat, (shader) => {
     shader.uniforms.uTime = sharedUniforms.uTime;
     shader.uniforms.uWind = sharedUniforms.uWind;
     shader.uniforms.uSunDir = sharedUniforms.uSunDir;
@@ -132,9 +132,29 @@ vec3 vDir = normalize(cameraPosition - vGrassWP);
 float sss = pow(clamp(dot(vDir, -normalize(uSunDir)), 0.0, 1.0), 3.0) * vGrassH;
 reflectedLight.directDiffuse += diffuseColor.rgb * uSunColor * sss * 0.55;`
       );
+  }, 'wild_grass_v1');
+
+  const depthMat = new MeshDepthMaterial({
+    depthPacking: RGBADepthPacking,
+    side: DoubleSide,
+  });
+  depthMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = sharedUniforms.uTime;
+    shader.uniforms.uWind = sharedUniforms.uWind;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nuniform float uTime;\nuniform float uWind;`)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vec4 instOrigin = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+float ph = instOrigin.x * 0.55 + instOrigin.z * 0.42;
+float wave = sin(uTime * 1.9 + ph) * 0.65 + sin(uTime * 3.7 + ph * 1.8) * 0.35;
+float sway = (uv.y * uv.y) * 0.14 * uWind;
+transformed.x += wave * sway;
+transformed.z += cos(uTime * 1.4 + ph * 1.1) * sway * 0.6;`
+      );
   };
-  mat.customProgramCacheKey = () => 'wild_grass_v1';
-  return mat;
+  return { mat, depthMat };
 }
 
 function createRubblePebbleGeometry() {
@@ -241,8 +261,21 @@ void main() {
   return points;
 }
 
-export function buildEcosystem(organicGltf, scene, sharedUniforms) {
+export async function buildEcosystem(organicGltf, scene, sharedUniforms, texBank, options = {}) {
+  const { castNearGrassShadow = false } = options;
   const rng = mulberry32(20261204);
+
+  // Bind streamed 1K botanical/bark textures onto all organic GLB materials first
+  const bindJobs = [];
+  organicGltf.scene.traverse((child) => {
+    if (!child.isMesh) return;
+    const hasVcol = Boolean(child.geometry.attributes.color);
+    const mats = Array.isArray(child.material) ? child.material : [child.material];
+    for (const m of mats) {
+      if (m) bindJobs.push(bindStreamedMaterialTextures(m, texBank, hasVcol));
+    }
+  });
+  await Promise.all(bindJobs);
 
   // 1. Extract & upgrade Blender organic assets (trees, ferns, vines)
   const treeA = organicGltf.scene.getObjectByName('Tree_Wild_A');
@@ -442,7 +475,7 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
   // 4. Spatial-Bucketed Instanced Wild Grass (~7,800 tufts split into Foreground/Mid vs Far Grove for crisp culling!)
   const grassCount = 7800;
   const grassGeo = createGrassTuftGeometry();
-  const grassMat = createGrassMaterial(sharedUniforms);
+  const { mat: grassMat, depthMat: grassDepthMat } = createGrassMaterial(sharedUniforms);
 
   const grassPalette = [
     new Color('#4f5e35'), // muted olive
@@ -490,6 +523,8 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     }
 
     if (isInsideBuilding(x, z, 0.25)) continue;
+    // Keep foreground open asphalt lane strip clearer so 2K cracked road & faded lane decals breathe naturally
+    if (z > 13.0 && Math.abs(x) < 2.25 && rng() < 0.78) continue;
     const y = groundHeightThree(x, z);
     if (y < WATER_LEVEL + 0.048) continue;
 
@@ -513,10 +548,11 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     gPlaced++;
   }
 
-  const buildGrassIM = (mats, cols) => {
+  const buildGrassIM = (mats, cols, allowShadow) => {
     const im = new InstancedMesh(grassGeo, grassMat, mats.length);
-    im.castShadow = false;
+    im.castShadow = allowShadow;
     im.receiveShadow = true;
+    if (allowShadow) im.customDepthMaterial = grassDepthMat;
     for (let i = 0; i < mats.length; i++) {
       im.setMatrixAt(i, mats[i]);
       im.setColorAt(i, cols[i]);
@@ -527,8 +563,8 @@ export function buildEcosystem(organicGltf, scene, sharedUniforms) {
     scene.add(im);
     return im;
   };
-  const grassNearIM = buildGrassIM(grassNearMats, grassNearCols);
-  const grassFarIM = buildGrassIM(grassFarMats, grassFarCols);
+  const grassNearIM = buildGrassIM(grassNearMats, grassNearCols, castNearGrassShadow);
+  const grassFarIM = buildGrassIM(grassFarMats, grassFarCols, false);
   farMirrorSkip.push(grassFarIM);
 
   // 5. Instanced Concrete Gravel Pebbles & Cracked Debris (~1,500 stones)
